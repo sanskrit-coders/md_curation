@@ -633,6 +633,242 @@ def _count_effective_asterisks(para: str) -> int:
   return resolved.replace("\\*", "").count("*")
 
 
+def _fold_latin_ascii(token: str) -> str:
+  nfd = unicodedata.normalize("NFD", token)
+  return "".join(ch for ch in nfd if not unicodedata.category(ch).startswith("M")).lower()
+
+
+_LATIN_UPPER_CLASS = r"[A-ZĀĪŪṚṜḶḸŚṢṆṬḌṄÑṀḤ]"
+_LATIN_LOWER_CLASS = r"[a-zāīūṛṝḷḹśṣṇṭḍṅñṁḥ]"
+_LATIN_ALPHA_CLASS = r"[A-Za-zāīūṛṝḷḹśṣṇṭḍṅñṁḥĀĪŪṚṜḶḸŚṢṆṬḌṄÑṀḤ]"
+_SCRAMBLE_SEP = r"(?:[ \t]+|[ \t]*\n(?![ \t]*(?:\n|[#>*+\-]|\d+[.)]\s))[ \t]*)"
+
+_SCRAMBLE_ABBREVIATIONS = frozenset({
+  "eg", "ie", "etc", "vs", "pp", "cf", "ch", "chap", "chaps",
+  "vol", "vols", "no", "nos", "dr", "mr", "mrs", "ms", "prof",
+  "sr", "jr", "st", "pt", "pts", "sri", "shri", "smt", "viz",
+  "al", "ed", "eds", "fn", "fns", "ref", "refs", "sec", "secs",
+  "fig", "figs", "ibid", "cit", "loc", "op", "trans", "transl",
+  "lit", "orig", "esp", "approx", "circa", "mss", "fol", "fols",
+  "app", "suppl", "intro", "introd", "pref", "bhg", "bri", "upan",
+  "skt", "eng", "kan", "tam", "tel", "hin", "inc", "ltd", "univ",
+  "dept", "inst", "pub", "publ", "rev", "ven", "hon", "messrs",
+  "jan", "feb", "mar", "apr", "jun", "jul", "aug", "sep", "sept",
+  "oct", "nov", "dec",
+})
+
+_ROMAN_UNDER_400_RE = regex.compile(r"^(?:c{0,3}(?:xc|xl|l?x{0,3})(?:ix|iv|v?i{0,3}))$")
+
+_ANOMALOUS_RESTART_CAPS = frozenset({
+  "A", "An", "The", "This", "These", "Those",
+  "Although", "Though", "Because", "Since", "Unless", "Until",
+  "Whereas", "Whenever", "Wherever", "Whether", "While", "When", "Where",
+  "However", "Therefore", "Moreover", "Furthermore", "Nevertheless",
+  "Nonetheless", "Consequently", "Accordingly", "Hence", "Thus",
+  "Besides", "Otherwise", "Meanwhile", "Instead", "Apart",
+  "Despite", "Notwithstanding",
+})
+
+_COMMON_PROPER_NOUNS = frozenset({
+  "god", "india", "lord", "brahman", "atman", "krishna", "krsna",
+  "arjuna", "shankara", "sankara", "shankaracharya", "sankaracharya",
+  "vedanta", "sanskrit", "gita", "geeta", "upanishad", "upanishads",
+  "veda", "vedas", "shastra", "sastra", "samsara", "prakriti", "prakrti",
+  "purusha", "purusa", "ishwara", "isvara", "vasudeva", "narayana",
+  "vyasa", "badarayana", "ramanuja", "madhva", "patanjali", "jaimini",
+  "kapila", "buddha", "christ", "bible", "koran", "quran",
+  "he", "his", "him", "thou", "thee", "thy", "you", "your", "me", "my", "mine", "it", "its",
+})
+
+_STRANDED_PERIOD_RE = regex.compile(
+  rf"(?<![\p{{L}}\p{{N}}.\-_])(?P<prev>{_LATIN_ALPHA_CLASS}{{3,}})(?<!\.)\.(?!\.){_SCRAMBLE_SEP}(?P<next>{_LATIN_LOWER_CLASS}{{2,}})\b"
+)
+_DOUBLE_ARTICLE_RESTART_RE = regex.compile(
+  rf"\b(?P<prep>the|a|an){_SCRAMBLE_SEP}(?P<cap>The|A|An){_SCRAMBLE_SEP}(?P<next>{_LATIN_ALPHA_CLASS}{{2,}})\b"
+)
+_MID_SENTENCE_RESTART_RE = regex.compile(
+  rf"\b(?P<prep>of|the|a|an|in|on|at|to|for|with|from|by|whose|which|that|and|or|there)"
+  rf"{_SCRAMBLE_SEP}(?P<cap>A|{_LATIN_UPPER_CLASS}{_LATIN_LOWER_CLASS}+)"
+  rf"{_SCRAMBLE_SEP}(?P<next>{_LATIN_LOWER_CLASS}{{2,}})\b"
+)
+_FRONTMATTER_TOP_RE = regex.compile(r"^(?:\+\+\+[ \t]*\n.*?\n\+\+\+|---[ \t]*\n.*?\n---)[ \t]*(?=\n|$)", regex.S)
+
+
+def _prepare_prose_for_scramble_scan(text: str) -> str:
+  """Mask frontmatter, state blocks, code, tables, headings, and inline markup while preserving exact newline counts."""
+  s = text or ""
+  m_fm = _FRONTMATTER_TOP_RE.match(s)
+  if m_fm:
+    s = ("\n" * m_fm.group(0).count("\n")) + s[m_fm.end():]
+
+  while (state_blk := _find_llm_proofreading_state_block(s)) is not None:
+    span_txt = s[state_blk.start:state_blk.end]
+    s = s[:state_blk.start] + ("\n" * span_txt.count("\n")) + s[state_blk.end:]
+
+  lines = s.split("\n")
+  skip = [False] * len(lines)
+
+  fence_char = None
+  fence_len = 0
+  for idx, line in enumerate(lines):
+    m = _FENCE_LINE_RE.match(line)
+    if fence_char is None:
+      if m:
+        fence_char = m.group(1)[0]
+        fence_len = len(m.group(1))
+        skip[idx] = True
+    else:
+      skip[idx] = True
+      if m and m.group(1)[0] == fence_char and len(m.group(1)) >= fence_len:
+        fence_char = None
+        fence_len = 0
+
+  for idx, line in enumerate(lines):
+    if skip[idx] or not _is_table_separator_line(line):
+      continue
+    skip[idx] = True
+    if idx > 0 and not skip[idx - 1] and "|" in lines[idx - 1].replace("\\|", ""):
+      skip[idx - 1] = True
+    j = idx + 1
+    while j < len(lines) and not skip[j] and lines[j].strip() and "|" in lines[j].replace("\\|", ""):
+      skip[j] = True
+      j += 1
+
+  out_lines: list[str] = []
+  for idx, line in enumerate(lines):
+    if skip[idx] or regex.match(r"^\s*#{1,6}\s", line):
+      out_lines.append("")
+      continue
+    ln = regex.sub(r"^\s*\[\^[^\]\n]+\]:[ \t]*", "", line)
+    ln = _EDITORIAL_OLD_SUGGESTION_PATTERN.sub(r"\1", ln)
+    ln = _PAGE_MARKER_RE.sub(" ", ln).replace("[[??]]", " ")
+    ln = _INLINE_CODE_RE.sub(" ", ln)
+    ln = regex.sub(r"\]\([^)\n]*\)", "]", ln)
+    ln = regex.sub(r"https?://\S+", " ", ln)
+    ln = regex.sub(r"<[^>\n]+>", " ", ln)
+    ln = regex.sub(r"\[\^[^\]\n]+\]", "", ln)
+    ln = regex.sub(r"[ \t]{2,}", " ", ln)
+    out_lines.append(ln)
+  return "\n".join(out_lines)
+
+
+def _scramble_context(cleaned: str, start: int, end: int, radius: int = 30) -> str:
+  lo = max(0, start - radius)
+  hi = min(len(cleaned), end + radius)
+  return regex.sub(r"\s+", " ", cleaned[lo:hi]).strip()
+
+
+def find_vertical_line_scrambles(text: str) -> list[dict]:
+  """Flag likely 2-line Drive-OCR vertical interleaves in English/IAST prose.
+
+  Detects two low-false-positive signatures outside frontmatter, fenced code,
+  Markdown tables, headings, and already-resolved ``[[OLD|NEW]]`` edits:
+  1. ``stranded_period``: a mid-sentence period after a 3+-letter word followed
+     by a lowercase word (excluding scholarly/title abbreviations such as
+     ``e.g.``, ``i.e.``, ``etc.``, ``vol.``, ``Prof.``, ``Sri.``, ``viz.``,
+     ``Ref.``, ``Sec.``, ``Fig.`` and lowercase Roman numerals).
+  2. ``phrase_restart``: an unpunctuated mid-sentence English phrase restart
+     such as ``whose A devotee``, ``the A ...``, ``of The ...``, ``in The ...``,
+     ``the The ...``, or ``prep/conj + Capitalized + lowercase`` (e.g.
+     ``of Mind is``) when combined with a stranded period in the same sentence.
+  """
+  if not text:
+    return []
+  cleaned = _prepare_prose_for_scramble_scan(text)
+
+  raw_hits: list[tuple[int, dict]] = []
+  stranded_dot_positions: set[int] = set()
+
+  for m in _STRANDED_PERIOD_RE.finditer(cleaned):
+    prev_tok = m.group("prev")
+    next_tok = m.group("next")
+    if _fold_latin_ascii(prev_tok) in _SCRAMBLE_ABBREVIATIONS:
+      continue
+    if len(next_tok) >= 2 and _ROMAN_UNDER_400_RE.fullmatch(next_tok):
+      continue
+    dot_pos = m.start("prev") + len(prev_tok)
+    stranded_dot_positions.add(dot_pos)
+    line_no = cleaned.count("\n", 0, m.start()) + 1
+    raw_hits.append((
+      m.start(),
+      {
+        "line": line_no,
+        "kind": "stranded_period",
+        "match": regex.sub(r"\s+", " ", m.group(0)),
+        "context": _scramble_context(cleaned, m.start(), m.end()),
+      },
+    ))
+
+  # Partition cleaned prose into true sentence intervals (stranded periods do NOT break a sentence).
+  boundary_indices = [0]
+  for m_b in regex.finditer(r"\n[ \t]*\n|[?!।॥]|\.", cleaned):
+    tok = m_b.group(0)
+    pos = m_b.start()
+    if tok == ".":
+      if pos in stranded_dot_positions:
+        continue
+      after_ok = (pos + 1 >= len(cleaned)) or bool(regex.match(r"[\"'”’)\]]*(?:\s|$)", cleaned[pos + 1:pos + 4]))
+      if not after_ok:
+        continue
+      m_prev = regex.search(rf"({_LATIN_ALPHA_CLASS}+)$", cleaned[max(0, pos - 24):pos])
+      if m_prev:
+        w = _fold_latin_ascii(m_prev.group(1))
+        if len(w) <= 2 or w in _SCRAMBLE_ABBREVIATIONS:
+          continue
+    boundary_indices.append(m_b.end())
+  if boundary_indices[-1] < len(cleaned):
+    boundary_indices.append(len(cleaned))
+
+  scrambled_ranges: list[tuple[int, int]] = []
+  if stranded_dot_positions:
+    sorted_dots = sorted(stranded_dot_positions)
+    for idx in range(len(boundary_indices) - 1):
+      lo, hi = boundary_indices[idx], boundary_indices[idx + 1]
+      if any(lo <= d < hi for d in sorted_dots):
+        scrambled_ranges.append((lo, hi))
+
+  def _in_scrambled_sentence(pos: int) -> bool:
+    return any(lo <= pos < hi for lo, hi in scrambled_ranges)
+
+  seen_restart_starts: set[int] = set()
+  for m in _DOUBLE_ARTICLE_RESTART_RE.finditer(cleaned):
+    seen_restart_starts.add(m.start())
+    line_no = cleaned.count("\n", 0, m.start()) + 1
+    raw_hits.append((
+      m.start(),
+      {
+        "line": line_no,
+        "kind": "phrase_restart",
+        "match": regex.sub(r"\s+", " ", m.group(0)),
+        "context": _scramble_context(cleaned, m.start(), m.end()),
+      },
+    ))
+
+  for m in _MID_SENTENCE_RESTART_RE.finditer(cleaned):
+    if m.start() in seen_restart_starts:
+      continue
+    cap_tok = m.group("cap")
+    folded_cap = _fold_latin_ascii(cap_tok)
+    is_anomalous = cap_tok in _ANOMALOUS_RESTART_CAPS
+    is_companion = _in_scrambled_sentence(m.start()) and folded_cap not in _COMMON_PROPER_NOUNS
+    if not (is_anomalous or is_companion):
+      continue
+    seen_restart_starts.add(m.start())
+    line_no = cleaned.count("\n", 0, m.start()) + 1
+    raw_hits.append((
+      m.start(),
+      {
+        "line": line_no,
+        "kind": "phrase_restart",
+        "match": regex.sub(r"\s+", " ", m.group(0)),
+        "context": _scramble_context(cleaned, m.start(), m.end()),
+      },
+    ))
+
+  raw_hits.sort(key=lambda item: item[0])
+  return [item[1] for item in raw_hits]
+
+
 def validate_proofread_markdown(
   text: str,
   *,
@@ -641,6 +877,7 @@ def validate_proofread_markdown(
   check_headings: bool = False,
   ignore_unspaced_page_markers: bool = False,
   strict_markers: bool = False,
+  check_vertical_scrambles: bool = False,
 ) -> dict:
   """Validate multi-page scan-proofread Markdown structure and editorial markers.
 
@@ -654,6 +891,10 @@ def validate_proofread_markdown(
   When ``strict_markers`` is True, literal ``[``/``]`` inside ``[[...]]``,
   multi-pipe ``[[...|...|...]]`` tokens, empty-right ``[[OLD|]]`` markers, and
   unbracketed non-table ``|`` characters also fail ``report["ok"]``.
+
+  When ``check_vertical_scrambles`` is True, ``report["vertical_line_scrambles"]``
+  is populated via :func:`find_vertical_line_scrambles` and any detected scramble
+  fails ``report["ok"]``.
   """
   body, state_text = strip_llm_proofreading_state(text)
   page_info = _collect_page_marker_issues(body, expected_pages=expected_pages)
@@ -688,6 +929,8 @@ def validate_proofread_markdown(
   if check_headings:
     from md_curation.content_processor.section_helper import audit_headings
     report["heading_issues"] = audit_headings(body)
+  if check_vertical_scrambles:
+    report["vertical_line_scrambles"] = find_vertical_line_scrambles(text)
 
   strict_failures = (
     report["inner_bracket_corrections"]
@@ -712,6 +955,7 @@ def validate_proofread_markdown(
     or report["html_tags"]
     or report["odd_asterisk_paragraphs"]
     or report.get("heading_issues")
+    or report.get("vertical_line_scrambles")
     or (strict_markers and strict_failures)
   )
   return report
@@ -724,6 +968,7 @@ def audit_proofread_dir(
   check_headings: bool = False,
   ignore_unspaced_page_markers: bool = False,
   strict_markers: bool = False,
+  check_vertical_scrambles: bool = False,
   include_index_files: bool = False,
   skip_dir_names=("local",),
 ) -> dict[str, dict]:
@@ -748,6 +993,7 @@ def audit_proofread_dir(
       check_headings=check_headings,
       ignore_unspaced_page_markers=ignore_unspaced_page_markers,
       strict_markers=strict_markers,
+      check_vertical_scrambles=check_vertical_scrambles,
     )
     report["proofreaders"] = metadata.get("proofreader", [])
     results[str(md_path.relative_to(root))] = report

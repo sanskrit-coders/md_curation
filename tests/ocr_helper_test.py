@@ -9,6 +9,7 @@ from md_curation.content_processor.ocr_helper import (
   decolumnize_two_column_page,
   extract_page_segments,
   find_column_split_fraction,
+  find_vertical_line_scrambles,
   get_llm_proofreading_state,
   get_gemini_flash_mangled_sanskrit_files,
   insert_page_markers_from_witness,
@@ -479,3 +480,90 @@ def test_audit_cross_file_pages_detects_boundary_gap_and_duplicates(tmp_path):
   assert broken["missing_pages"] == [2]
   assert broken["duplicate_pages"] == {3: ["02.md", "03.md"]}
   assert broken["out_of_order_files"] == ["03.md"]
+
+
+def test_find_vertical_line_scrambles_detects_interleaves_and_avoids_false_positives():
+  scrambled = (
+    '+++\ntitle = "Test"\n+++\n\n'
+    "<details><summary>LLM proofreading state</summary>\n\n"
+    "- Note: raw had text. words on p. 1\n\n"
+    "</details>\n\n"
+    "[[P1]] Even in respect of order, there Apart from those which\n"
+    "are more than on any other religious text. words and versions. have been examined.\n\n"
+    "[[P2]] He is one whose A devotee worships in The world and of The senses, "
+    "while the A seeker studies the The Antahkarana.\n\n"
+    "[[P3]] The control of Mind is swayed by senses. passions is difficult, "
+    "and he will practise Yoga.\nafter sufficient effort in śāstra. hence he succeeds.\n"
+  )
+  hits = find_vertical_line_scrambles(scrambled)
+  matches = [(h["kind"], h["match"], h["line"]) for h in hits]
+
+  assert ("phrase_restart", "there Apart from", 11) in matches
+  assert ("stranded_period", "text. words", 12) in matches
+  assert ("stranded_period", "versions. have", 12) in matches
+  assert ("phrase_restart", "whose A devotee", 14) in matches
+  assert ("phrase_restart", "in The world", 14) in matches
+  assert ("phrase_restart", "of The senses", 14) in matches
+  assert ("phrase_restart", "the A seeker", 14) in matches
+  assert ("phrase_restart", "the The Antahkarana", 14) in matches
+  assert ("phrase_restart", "of Mind is", 16) in matches
+  assert ("stranded_period", "senses. passions", 16) in matches
+  assert ("stranded_period", "Yoga. after", 16) in matches
+  assert ("stranded_period", "śāstra. hence", 17) in matches
+
+
+def test_find_vertical_line_scrambles_zero_false_positives_on_clean_prose():
+  clean = (
+    '+++\ntitle = "Clean"\n+++\n\n'
+    "## Section. iv and Heading\n\n"
+    "[[P1]] Common abbreviations like e.g. this, i.e. that, etc. and others, vs. them, "
+    "pp. ten, cf. above, ch. iii, vol. ii, no. five, Dr. who, Mr. and Mrs. who, "
+    "Prof. who, Sr. monk, Jr. was, St. and Pt. who, Sri. who, viz. the Self, "
+    "et al. have shown, ed. by him, fn. says, Ref. shows, Sec. deals, Fig. illustrates.\n\n"
+    "[[P2]] The grace of God is infinite, the culture of India is ancient, "
+    "the nature of Mind is fickle, and knowledge of Brahman is liberating as He is "
+    "known by His grace in The Bhagavadgita and of A Passage to India.\n\n"
+    "[[P3]] Fixed typos [[text. words|text. Words]] and [[whose A devotee|whose devotee]] "
+    "plus inline `code. lower` and [site](https://example.org/foo.bar) stay clean.\n\n"
+    "| Col 1 | Col 2 |\n"
+    "| --- | --- |\n"
+    "| table. row | whose A cell |\n\n"
+    "```text\n"
+    "raw. lower and whose A code\n"
+    "```\n"
+  )
+  assert find_vertical_line_scrambles(clean) == []
+
+
+def test_validate_proofread_markdown_check_vertical_scrambles_opt_in(tmp_path):
+  doc = "[[P1]] The commentaries on this religious text. words have many versions.\n"
+
+  # Backward-compatible default: disabled and key omitted
+  default_rep = validate_proofread_markdown(doc, expected_pages=[1])
+  assert default_rep["ok"] is True
+  assert "vertical_line_scrambles" not in default_rep
+
+  # Opt-in enabled: flags scramble and fails ok
+  enabled_rep = validate_proofread_markdown(doc, expected_pages=[1], check_vertical_scrambles=True)
+  assert enabled_rep["ok"] is False
+  assert len(enabled_rep["vertical_line_scrambles"]) == 1
+  assert enabled_rep["vertical_line_scrambles"][0]["match"] == "text. words"
+
+  # Clean doc passes with empty list when enabled
+  clean_rep = validate_proofread_markdown(
+    "[[P1]] The grace of God is supreme (e.g. in this world).\n",
+    expected_pages=[1],
+    check_vertical_scrambles=True,
+  )
+  assert clean_rep["ok"] is True
+  assert clean_rep["vertical_line_scrambles"] == []
+
+  md_path = tmp_path / "01.md"
+  MdFile(file_path=str(md_path), frontmatter_type=MdFile.TOML).dump_to_file(
+    metadata={"title": "01"},
+    content=doc,
+    dry_run=False,
+  )
+  assert audit_proofread_dir(tmp_path)["01.md"]["ok"] is True
+  assert audit_proofread_dir(tmp_path, check_vertical_scrambles=True)["01.md"]["ok"] is False
+
