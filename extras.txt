@@ -1,0 +1,10 @@
+editdistance
+scipy
+lxml
+aksharamukha
+requests
+roman
+wordcloud
+pypandoc
+pillow
+doc_curation

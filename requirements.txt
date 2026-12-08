@@ -1,0 +1,11 @@
+curation_utils>=0.2.13
+indic_transliteration>=2.3.108
+regex
+pandas
+bs4
+beautifulsoup4
+toml
+yamldown_unicode
+markdown-it-py
+more_itertools
+tqdm

@@ -1,0 +1,66 @@
+name: Python package
+
+on:
+  push:
+    branches: [ master ]
+  pull_request:
+    branches: [ master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    permissions:
+      id-token: write
+
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ['3.12']
+
+    steps:
+    - uses: actions/checkout@v7
+    - name: Set up Python ${{ matrix.python-version }}
+      uses: actions/setup-python@v7
+      with:
+        python-version: ${{ matrix.python-version }}
+        cache: 'pip'
+        cache-dependency-path: requirements.txt
+    - name: Install build and lint tools
+      run: |
+        python -m pip install --upgrade pip
+        pip install build twine ruff
+    - name: Lint critical syntax and undefined names
+      run: |
+        ruff check --select E9,F63,F7,F82 md_curation tests
+    - name: Build package
+      run: |
+        python -m build --wheel
+        twine check dist/*
+        python -m pip install dist/*.whl
+    - name: Build test (outside checkout)
+      working-directory: /tmp
+      run: |
+        python -c "
+        import importlib, pathlib, pkgutil, md_curation
+        pkg_dir = pathlib.Path(md_curation.__file__).resolve().parent
+        assert 'site-packages' in str(pkg_dir), pkg_dir
+        count = 0
+        for info in pkgutil.walk_packages(md_curation.__path__, md_curation.__name__ + '.'):
+          importlib.import_module(info.name)
+          count += 1
+        print(f'Verified bare wheel install ({count} modules) at {pkg_dir}')
+        "
+    - name: Test bare wheel with pytest
+      run: |
+        pip install pytest
+        pytest tests/optional_deps_test.py
+    - name: Test with pytest
+      run: |
+        pip install editdistance
+        pytest
+    - name: Upload package
+      if: ${{ github.event_name != 'pull_request' }}
+      uses: pypa/gh-action-pypi-publish@release/v1
+      with:
+        skip-existing: true
+        password: ${{ secrets.PYPI_API_TOKEN }}
