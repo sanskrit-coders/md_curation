@@ -24,7 +24,7 @@ with open(path.join(here, "extras.txt"), encoding="utf-8") as f:
 
 setup(
   name="md_curation",
-  version="0.1.0",
+  version="0.1.1",
   description="Markdown curation toolkit: frontmatter, sections, details blocks, footnotes, includes, and library transforms.",
   long_description=long_description,
   long_description_content_type="text/markdown",

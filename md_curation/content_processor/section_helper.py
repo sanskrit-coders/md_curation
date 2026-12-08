@@ -911,8 +911,7 @@ def shift_heading_levels(
   out = content
   for h in reversed(headings):
     new_lvl = max(1, min(6, h.level + delta))
-    new_line = ("#" * new_lvl) + " " + h.title
-    out = out[:h.start] + new_line + out[h.end:]
+    out = out[:h.start] + ("#" * new_lvl) + out[h.start + h.level:]
   return out
 
 
