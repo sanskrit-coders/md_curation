@@ -1836,3 +1836,269 @@ def assess_ocr_quality(
   }
 
 
+KANNADA_DIGIT_MAP = {chr(c): str(c - 0x0CE6) for c in range(0x0CE6, 0x0CF0)}
+KANNADA_SCRIPT_RE = "[\u0c80-\u0cff]"
+KANNADA_ORNAMENT_RE = "[\u0c85-\u0cb9]"
+SEAL_STAMP_GARBAGE_RE = (
+  "[\u0980-\u0c7f\u0d00-\u0d7f\u0e00-\u0eff\u0f00-\u0fff"
+  "\u0600-\u06ff\u0590-\u05ff\u1000-\u109f\u1200-\u137f\u1780-\u17ff"
+  "\u3000-\u9fff\uac00-\ud7af\uf900-\ufaff]"
+)
+
+
+def normalize_ocr_line(line: str) -> str:
+  """Collapse Drive-OCR line noise (zero-width chars, stray escapes, dandas, stars)."""
+  s = (line or "").replace("\u200c", "").replace("\u00a0", " ").replace("\r", "")
+  s = s.replace("\\.", ".").replace("\\*", "").replace("\\", "")
+  s = s.replace("||", "॥").replace("|", "।")
+  s = regex.sub(r"\*{1,4}", "", s)
+  s = regex.sub(r"[ \t]+", " ", s).strip()
+  return s
+
+
+def longest_increasing_page_sequence(
+  candidates: Sequence[tuple[int, int]],
+) -> list[tuple[int, int]]:
+  """Return the longest strictly-increasing ``(line_no, page_no)`` subsequence.
+
+  ``candidates`` must already be ordered by line number. Uses the O(n log n)
+  patience algorithm so out-of-order OCR noise (duplicated or regressed page
+  numbers) is dropped while the globally monotonic print order is kept.
+  """
+  from bisect import bisect_left
+
+  cands = list(candidates)
+  if not cands:
+    return []
+  tails: list[int] = []
+  tail_idx: list[int] = []
+  parent = [-1] * len(cands)
+  for i, (_, val) in enumerate(cands):
+    pos = bisect_left(tails, val)
+    if pos == len(tails):
+      tails.append(val)
+      tail_idx.append(i)
+    else:
+      tails[pos] = val
+      tail_idx[pos] = i
+    if pos > 0:
+      parent[i] = tail_idx[pos - 1]
+  res: list[tuple[int, int]] = []
+  k = tail_idx[-1]
+  while k != -1:
+    res.append(cands[k])
+    k = parent[k]
+  res.reverse()
+  return res
+
+
+def _normalize_header_text(text: str) -> str:
+  return regex.sub(r"\s+", " ", normalize_ocr_line(text)).strip()
+
+
+def is_running_header_line(
+  line: str,
+  *,
+  book_running_headers=(),
+  topic_running_headers=(),
+  header_slop: int = 12,
+) -> bool:
+  """Check whether ``line`` is a book/topic running header (exact or near match).
+
+  Exact matches against either header set count. Additionally, a line containing
+  a *book* header with at most ``header_slop`` extra characters counts as a
+  header, tolerating OCR-glued punctuation or ornaments. Topic headers are
+  exact-match only. Pass front/back catalog titles via ``exclude_lns`` of
+  :func:`detect_page_number_map` instead of here.
+  """
+  s = _normalize_header_text(line)
+  if not s:
+    return False
+  book_set = {_normalize_header_text(h) for h in book_running_headers}
+  topic_set = {_normalize_header_text(h) for h in topic_running_headers}
+  if s in book_set or s in topic_set:
+    return True
+  for bh in book_set:
+    if bh and bh in s and len(s) - len(bh) <= header_slop:
+      return True
+  return False
+
+
+def strip_running_header_affix(
+  line: str,
+  *,
+  book_running_headers=(),
+  max_affix_slop: int = 10,
+) -> str:
+  """Strip a book running header glued to the start/end of ``line``.
+
+  Only strips when the leftover text beyond the header is at most
+  ``max_affix_slop`` characters, so genuine body lines merely mentioning a
+  header title are left intact.
+  """
+  s = _normalize_header_text(line)
+  for bh in (_normalize_header_text(h) for h in book_running_headers):
+    if not bh or len(s) <= len(bh):
+      continue
+    leftover = len(s) - len(bh)
+    if leftover > max_affix_slop:
+      continue
+    if s.endswith(bh):
+      return s[: -len(bh)].strip()
+    if s.startswith(bh):
+      return s[len(bh):].strip()
+  return s
+
+
+def split_glued_page_numbers(
+  lines: Sequence[str],
+  *,
+  book_running_headers=(),
+  topic_running_headers=(),
+  max_page: int,
+  digit_map: dict | None = None,
+  small_page_threshold: int = 18,
+) -> list[str]:
+  """Split glued/dotted page numbers onto standalone lines.
+
+  Handles trailing numbers glued after sentence punctuation (``...ತ್ತದೆ.೪೨೬``)
+  and dotted 3-digit forms (``೪.೨೭``). ``digit_map`` translates non-ASCII
+  digits (e.g. :data:`KANNADA_DIGIT_MAP`) for the numeric-range check while the
+  emitted token preserves the original script. Numbers at or below
+  ``small_page_threshold`` split only adjacent to a running header, so small
+  verse numbers in body text are left intact. Untouched lines are returned
+  verbatim; split heads are the normalized line without the page token.
+  """
+  digit_map = digit_map or {}
+  digit_chars = "0-9" + "".join(regex.escape(c) for c in digit_map)
+  dotted_re = regex.compile(f"([{digit_chars}])\\.([{digit_chars}]{{2}})")
+  glued_re = regex.compile(f"(?<=[^\\d\\s][.।॥])([{digit_chars}]{{1,3}})$")
+  trans = str.maketrans(digit_map) if digit_map else None
+  book_set = {_normalize_header_text(h) for h in book_running_headers}
+  topic_set = {_normalize_header_text(h) for h in topic_running_headers}
+
+  def _is_hdr_raw(raw: str) -> bool:
+    s_norm = _normalize_header_text(raw)
+    return s_norm in book_set or s_norm in topic_set
+
+  seq = list(lines)
+  out: list[str] = []
+  for idx, raw in enumerate(seq):
+    s = normalize_ocr_line(raw)
+    near_hdr = any(
+      0 <= j < len(seq) and _is_hdr_raw(seq[j]) for j in (idx - 1, idx + 1)
+    )
+    m_dot = dotted_re.fullmatch(s)
+    if m_dot and near_hdr:
+      out.append(m_dot.group(1) + m_dot.group(2))
+      continue
+    m_glued = glued_re.search(s)
+    if m_glued:
+      token = m_glued.group(1)
+      val = int(token.translate(trans) if trans else token)
+      if 1 <= val <= max_page and (near_hdr or val > small_page_threshold):
+        head = s[: m_glued.start()].strip()
+        if head:
+          out.append(head)
+        out.append(token)
+        continue
+    out.append(raw)
+  return out
+
+
+def detect_page_number_map(
+  lines: Sequence[str],
+  start_ln: int,
+  end_ln: int,
+  *,
+  book_running_headers=(),
+  topic_running_headers=(),
+  max_page: int,
+  digit_map: dict | None = None,
+  exclude_lns: set[int] | None = None,
+  small_page_threshold: int = 18,
+  header_slop: int = 12,
+) -> dict[int, int]:
+  """Map 1-based ``{line_no: page_no}`` via globally monotonic LIS filtering.
+
+  Standalone ``\\d{1,3}`` lines (after digit translation) within ``1..max_page``
+  become candidates when adjacent to a running header or above
+  ``small_page_threshold`` (small numbers need header support so verse numbers
+  are ignored). Pass front/back catalog, TOC, and index line numbers via
+  ``exclude_lns`` so catalog serials do not pollute the sequence, then keep
+  only the longest strictly-increasing subsequence.
+  """
+  exclude = set(exclude_lns or ())
+  seq = list(lines)
+  book_set = {_normalize_header_text(h) for h in book_running_headers}
+  topic_set = {_normalize_header_text(h) for h in topic_running_headers}
+
+  def _is_hdr(idx0: int) -> bool:
+    if not 0 <= idx0 < len(seq):
+      return False
+    s = _normalize_header_text(seq[idx0])
+    if s in book_set or s in topic_set:
+      return True
+    return any(bh and bh in s and len(s) - len(bh) <= header_slop for bh in book_set)
+
+  digit_map = digit_map or {}
+  trans = str.maketrans(digit_map) if digit_map else None
+  cands: list[tuple[int, int]] = []
+  for ln in range(start_ln, min(end_ln, len(seq)) + 1):
+    if ln in exclude:
+      continue
+    s = normalize_ocr_line(seq[ln - 1])
+    sa = (s.translate(trans) if trans else s).strip()
+    if regex.fullmatch(r"\d{1,3}", sa):
+      val = int(sa)
+      if 1 <= val <= max_page:
+        idx0 = ln - 1
+        near_hdr = any(_is_hdr(j) for j in (idx0 - 2, idx0 - 1, idx0 + 1, idx0 + 2))
+        if near_hdr or val > small_page_threshold:
+          cands.append((ln, val))
+  return {ln: val for ln, val in longest_increasing_page_sequence(cands)}
+
+
+def is_garbage_ocr_line(
+  line: str,
+  *,
+  near_header: bool = False,
+  garbage_char_pattern: str | None = None,
+  script_char_pattern: str | None = None,
+  script_hit_min: int = 6,
+  single_ornament_pattern: str | None = None,
+) -> bool:
+  """Check whether a normalized OCR line is seal/stamp garbage or noise.
+
+  For Kannada pipelines pass ``garbage_char_pattern=SEAL_STAMP_GARBAGE_RE``,
+  ``script_char_pattern=KANNADA_SCRIPT_RE`` and
+  ``single_ornament_pattern=KANNADA_ORNAMENT_RE``. Lines in other scripts keep
+  verse references (``12-15``, ``(12.15``) and multi-word English sentences;
+  short ASCII noise near a running header still counts as garbage.
+  """
+  s = normalize_ocr_line(line or "")
+  if not s:
+    return True
+  if garbage_char_pattern and regex.search(garbage_char_pattern, s):
+    if script_char_pattern is None:
+      return True
+    if len(regex.findall(script_char_pattern, s)) < script_hit_min:
+      return True
+  if regex.fullmatch(r"[\W_]+", s) and s != "---":
+    return True
+  if single_ornament_pattern and regex.fullmatch(single_ornament_pattern, s):
+    return True
+  if script_char_pattern and not regex.search(script_char_pattern, s):
+    if regex.match(r"^\d{1,2}\s*[-–.]\s*\d{1,2}", s) or regex.match(
+      r"^\(\d{1,2}[-–.]\d{1,2}", s
+    ):
+      return False
+    if len(s.split()) >= 3 and regex.search(r"[a-z]{3,}", s):
+      return False
+    if near_header and len(s) <= 12:
+      return True
+    if regex.fullmatch(r"[A-Za-z0-9$%&@#=*+\-./:;\"'<>!?~\s]{1,10}", s):
+      return True
+  return False
+
+
