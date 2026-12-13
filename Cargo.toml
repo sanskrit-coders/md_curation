@@ -1,6 +1,6 @@
 [package]
 name = "md_curation"
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 authors = ["Sanskrit programmers <sanskrit-programmers@googlegroups.com>"]
 description = "Markdown curation toolkit: frontmatter, sections, details blocks, footnotes, includes, OCR cleanup, and library transforms."
