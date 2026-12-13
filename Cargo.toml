@@ -17,7 +17,7 @@ members = ["python"]
 
 [dependencies]
 curation_utils = "0.2"
-sanscript = { version = "0.2", path = "../../indic-transliteration/sanscript.rust" }
+sanscript = "0.2"
 vidyut-lipi = "0.2"
 regex = "1"
 fancy-regex = "0.14"
