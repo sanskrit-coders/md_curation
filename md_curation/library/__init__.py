@@ -1,14 +1,19 @@
+"""Thin Python shell over the Rust core (`md_curation._core`).
+
+`apply_function`, `_takes_file_path`, `dump_word_cloud` and
+`dump_matching_files` are Python orchestration and stay here.
+"""
+
 import inspect
 import logging
 import os
 from pathlib import Path
 
-import regex
+from indic_transliteration import sanscript
 
-from curation_utils import file_helper
+from md_curation import _core
 from md_curation.file import MdFile
 from md_curation.utils import text_utils
-from indic_transliteration import sanscript
 
 # First-parameter names identifying callbacks that want a file path (str)
 # rather than an MdFile object - e.g. add_pada(file_in, ...).
@@ -41,20 +46,7 @@ def _takes_file_path(fn):
 
 
 def import_md_recursive(source_dir, file_extension, source_format=None, dry_run=False):
-  from pathlib import Path
-  # logging.debug(list(Path(dir_path).glob(file_pattern)))
-  source_paths = sorted(Path(source_dir).glob("**/*." + file_extension))
-  if source_format is None:
-    source_format = file_extension
-  for source_path in source_paths:
-    md_path = str(source_path).replace("." + file_extension, ".md")
-    md_path = file_helper.clean_file_path(md_path)
-    if os.path.exists(md_path):
-      logging.info("Skipping %s", md_path)
-      continue
-    logging.info("Processing %s to %s", source_path, md_path)
-    md_file = MdFile(file_path=md_path, frontmatter_type=MdFile.TOML)
-    md_file.import_with_pandoc(source_file=source_path, source_format=source_format, dry_run=dry_run)
+  return _core.lib_import_md_recursive(source_dir, file_extension, source_format, dry_run)
 
 
 def apply_function(fn, dir_path, file_pattern="**/*.md", file_name_filter=None, start_file=None, end_file=None, silent_iteration=True, *args,
@@ -104,46 +96,11 @@ def apply_function(fn, dir_path, file_pattern="**/*.md", file_name_filter=None, 
 
 
 def get_audio_file_urls(md_files):
-  # logging.debug(adhyaaya_to_mp3_map)
-  logging.info("Getting audio file locations from %d files", len(md_files))
-  for md_file in md_files:
-    # md_file.replace_in_content("<div class=\"audioEmbed\".+?></div>\n", "")
-    logging.debug(md_file.file_path)
-    (metadata, md) = md_file.read()
-    match = regex.match("<div class=\"audioEmbed\".+ src=\"([^\"]+)\"", md)
-    if match:
-      yield match.group(1)
+  return _core.lib_get_audio_file_urls(md_files)
 
 
 def make_per_src_folder_content_files(dest_path, main_source_path, aux_source_list, source_script=sanscript.DEVANAGARI, h1_level=3, dry_run=False):
-  md_files = get_md_files_from_path(dir_path=main_source_path, file_pattern="**/*.md")
-  dest_file_path_to_source_paths = {}
-  for md_file in md_files:
-    dest_file_path = os.path.dirname(md_file.file_path).replace(main_source_path, dest_path) + ".md"
-    main_source_paths = dest_file_path_to_source_paths.get(dest_file_path, [])
-    main_source_paths.append(md_file.file_path)
-    dest_file_path_to_source_paths[dest_file_path] = main_source_paths
-  
-  main_source_dir = os.path.basename(main_source_path)
-  from md_curation.content_processor import include as include_helper
-  from md_curation.library import metadata_helper
-  for dest_file_path, main_source_paths in dest_file_path_to_source_paths.items():
-    md_file = MdFile(file_path=dest_file_path)
-    content = ""
-    for main_source_path in main_source_paths:
-      include_line = include_helper.vishvAsa_include_maker(file_path=main_source_path, h1_level=h1_level, classes=None, title="FILE_TITLE",)
-      content = "%s\n\n%s" % (content, include_line)
-      
-      for aux_source in aux_source_list:
-        aux_path = os.path.abspath(main_source_path.replace(main_source_dir, aux_source))
-        if os.path.exists(aux_path):
-          title = sanscript.transliterate(aux_source, _from=sanscript.OPTITRANS, _to=source_script, maybe_use_dravidian_variant=True)
-          include_line = include_helper.vishvAsa_include_maker(file_path=aux_path, h1_level=h1_level+1, classes=["collapsed"], title=title,)
-          content = "%s\n%s" % (content, include_line)
-
-      md_file.dump_to_file(metadata={"title": metadata_helper.get_title_from_filename(file_path=md_file.file_path, transliteration_target=source_script)}, content=content, dry_run=dry_run)
-  from md_curation.library import arrangement
-  arrangement.fix_index_files(dir_path=dest_path, transliteration_target=source_script, dry_run=dry_run)
+  return _core.lib_make_per_src_folder_content_files(dest_path, main_source_path, aux_source_list, source_script, h1_level, dry_run)
 
 
 def dump_word_cloud(src_path, dest_path, stop_words=None, font_path='siddhanta'):
@@ -167,31 +124,11 @@ def dump_word_cloud(src_path, dest_path, stop_words=None, font_path='siddhanta')
 
 
 def list_matching_files(dir_path, content_condition=None, file_pattern="**/*.md", file_name_filter=None):
-  md_files = get_md_files_from_path(dir_path=dir_path, file_pattern=file_pattern,
-                                    file_name_filter=file_name_filter)
-  matches = []
-  for md_file in md_files:
-    (metadata, content) = md_file.read()
-    if content_condition is None or content_condition(content):
-      matches.append(md_file)
-      
-  matches = [x.file_path.replace(dir_path, "") for x in matches]
-  logging.info(f"Got {len(matches)} matches:\n" + "\", \"".join(matches))
-  return matches
+  return _core.lib_list_matching_files(dir_path, content_condition, file_pattern, file_name_filter)
 
 
 def list_files_with_missing_details(src_dir, detail_title, expected_detail_count=1):
-  from md_curation.content_processor import details as details_helper
-  src_md_files = get_md_files_from_path(dir_path=src_dir)
-  files = []
-  for src_md_file in src_md_files:
-    if src_md_file.file_path.endswith("_index.md"):
-      continue
-    (metadata, content) = src_md_file.read()
-    details = details_helper.get_details(content=content, metadata={}, title=detail_title)
-    if len(details) != expected_detail_count:
-      files.append((src_md_file.file_path, len(details)))
-  logging.info("\n".join([f"{x[0]} - {x[1]}" for x in (sorted(files))]))
+  return _core.lib_list_files_with_missing_details(src_dir, detail_title, expected_detail_count)
 
 
 def dump_matching_files(dir_path, content_condition=None, file_pattern="**/*.md", file_name_filter=None):
@@ -200,10 +137,4 @@ def dump_matching_files(dir_path, content_condition=None, file_pattern="**/*.md"
 
 
 def get_md_files_from_path(dir_path, file_pattern="**/*.md", file_name_filter=lambda x: True):
-  from pathlib import Path
-  # logging.debug(list(Path(dir_path).glob(file_pattern)))
-  md_file_paths = sorted(filter(file_name_filter, Path(dir_path).glob(file_pattern)))
-  md_file_paths = [f for f in md_file_paths if os.path.isfile(f)]
-  return [MdFile(path) for path in md_file_paths]
-
-
+  return _core.lib_get_md_files_from_path(str(dir_path), file_pattern, file_name_filter)

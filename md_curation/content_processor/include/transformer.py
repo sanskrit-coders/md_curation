@@ -7,6 +7,7 @@ import regex
 from bs4 import BeautifulSoup
 from markdown_it import MarkdownIt
 from md_curation import content_processor, library
+from md_curation import _core
 from md_curation.content_processor.details import common as details_common
 from md_curation.content_processor.include.maker import make_alt_include
 from md_curation.content_processor.include.seeker import (
@@ -44,101 +45,11 @@ def replace_js_includes(
   collapse_blank_lines: bool = False,
   skip_fenced_code: bool = True,
 ) -> str:
-  """Replace or remove balanced ``js_include`` blocks using ``replacer(block) -> str | None``.
-
-  When ``recursive=False`` (default), operates strictly on top-level
-  ``js_include`` blocks without descending into nested prefilled snapshots.
-  When ``recursive=True``, transforms inner ``js_include`` children first so
-  outer blocks see updated bodies.
-  """
-  if not content or "js_include" not in content.lower():
-    return content
-
-  all_blocks = parse_js_includes(content, recursive=recursive, require_url=require_url, skip_fenced_code=skip_fenced_code)
-  if not all_blocks:
-    return content
-
-  url_rx = regex.compile(url_pattern) if isinstance(url_pattern, str) else url_pattern
-  title_rx = regex.compile(title_pattern) if isinstance(title_pattern, str) else title_pattern
-
-  def _matches(blk: JsIncludeBlock) -> bool:
-    if url_rx is not None and not url_rx.search(blk.url):
-      return False
-    if title_rx is not None and not title_rx.search(blk.title or ""):
-      return False
-    return True
-
-  if not recursive:
-    targets = [blk for blk in all_blocks if _matches(blk)]
-    if not targets:
-      return content
-    out = []
-    pos = 0
-    for blk in targets:
-      if blk.start > pos:
-        out.append(content[pos:blk.start])
-      rep = replacer(blk)
-      if rep is not None:
-        out.append(rep)
-      pos = blk.end
-    if pos < len(content):
-      out.append(content[pos:])
-    result = "".join(out)
-    return regex.sub(r"\n{3,}", "\n\n", result) if collapse_blank_lines else result
-
-  def _render_range(range_start: int, range_end: int, cand_indices: list[int]) -> str:
-    out_parts: list[str] = []
-    cursor = range_start
-    n = len(cand_indices)
-    i = 0
-    while i < n:
-      idx = cand_indices[i]
-      blk = all_blocks[idx]
-      child_indices: list[int] = []
-      j = i + 1
-      while j < n and all_blocks[cand_indices[j]].end <= blk.end:
-        child_indices.append(cand_indices[j])
-        j += 1
-
-      if blk.start > cursor:
-        out_parts.append(content[cursor:blk.start])
-
-      if child_indices:
-        new_body_raw = _render_range(blk.open_end, blk.close_start, child_indices)
-        cur_raw = f"{blk.open_tag}{new_body_raw}</div>"
-        cur_blk = JsIncludeBlock(
-          start=blk.start,
-          open_end=blk.open_end,
-          close_start=blk.open_end + len(new_body_raw),
-          end=blk.open_end + len(new_body_raw) + len("</div>"),
-          open_tag=blk.open_tag,
-          raw=cur_raw,
-          body_raw=new_body_raw,
-          url=blk.url,
-          title=blk.title,
-          h1_level=blk.h1_level,
-          collapsed=blk.collapsed,
-          depth=blk.depth,
-          has_nested_includes=blk.has_nested_includes,
-        )
-      else:
-        cur_blk = blk
-
-      if _matches(cur_blk):
-        rep = replacer(cur_blk)
-        if rep is not None:
-          out_parts.append(rep)
-      else:
-        out_parts.append(cur_blk.raw)
-
-      cursor = blk.end
-      i = j
-    if cursor < range_end:
-      out_parts.append(content[cursor:range_end])
-    return "".join(out_parts)
-
-  result = _render_range(0, len(content), list(range(len(all_blocks))))
-  return regex.sub(r"\n{3,}", "\n\n", result) if collapse_blank_lines else result
+  return _core.inc_replace_js_includes(
+    content, replacer, recursive=recursive, url_pattern=url_pattern,
+    title_pattern=title_pattern, require_url=require_url,
+    collapse_blank_lines=collapse_blank_lines,
+    skip_fenced_code=skip_fenced_code)
 
 
 def strip_js_includes(
@@ -151,24 +62,16 @@ def strip_js_includes(
   collapse_blank_lines: bool = True,
   skip_fenced_code: bool = True,
 ) -> str:
-  """Remove balanced ``js_include`` blocks (optionally filtered by URL/title) from ``content``."""
-  return replace_js_includes(
-    content,
-    lambda _blk: "",
-    recursive=recursive,
-    url_pattern=url_pattern,
-    title_pattern=title_pattern,
-    require_url=require_url,
+  return _core.inc_strip_js_includes(
+    content, url_pattern=url_pattern, title_pattern=title_pattern,
+    recursive=recursive, require_url=require_url,
     collapse_blank_lines=collapse_blank_lines,
-    skip_fenced_code=skip_fenced_code,
-  )
+    skip_fenced_code=skip_fenced_code)
 
 
 def transform_include_lines(md_file, transformer, dry_run=False):
-  """Transform balanced top-level ``js_include`` blocks via ``transformer(JsIncludeBlock) -> str``."""
-  [_, content] = md_file.read()
-  new_content = replace_js_includes(content, transformer, recursive=False)
-  md_file.replace_content_metadata(new_content=new_content, dry_run=dry_run)
+  return _core.inc_transform_include_lines(md_file, transformer, dry_run=dry_run)
+
 
 def _transform_includes_with_soup_impl(content, metadata, transformer, *args, **kwargs):
   # Stray usage of < can fool the soup parser. Hence the below.
@@ -266,22 +169,7 @@ def _served_dir(file_path, is_md_raw=False):
 
 
 def fix_rel_urls(content, from_path, to_path):
-  src_folder = _served_dir(from_path, is_md_raw=str(from_path).endswith(".md") and "/static/" in str(from_path))
-  dest_folder = _served_dir(to_path)
-
-  def _relativize(orig_url):
-    # Skip if URL has a scheme (http:, mailto:, javascript:, tel:, data: ...) or starts with '#' or '/'
-    if regex.match(r'[a-zA-Z][a-zA-Z0-9+.\-]*:', orig_url) or orig_url.startswith(('#', '/')):
-      return orig_url
-    resolved = os.path.normpath(os.path.join(src_folder, orig_url))
-    return os.path.relpath(resolved, dest_folder)
-
-  def replacer(match):
-    return f'{match.group(1)}{_relativize(match.group(2))}{match.group(3)}'
-
-  # Fix both image ![](url) and link [](url) references
-  pattern = regex.compile(r'(!?\[.*?\]\()([^\)\s]+)(\))')
-  return pattern.sub(replacer, content)
+  return _core.inc_fix_rel_urls(content, from_path, to_path)
 
 
 _TAG_ATTR_RE = regex.compile(
@@ -524,14 +412,7 @@ def filter_details_by_pattern(
   *,
   summary_prefix: str = "",
 ) -> str:
-  """Keep only ``<details>`` blocks whose ``<summary>`` and content match ``details_pattern`` and ``detail_content_pattern``."""
-  return _filter_markdown_with_includes(
-    content,
-    details_pattern=details_pattern,
-    detail_content_pattern=detail_content_pattern,
-    summary_prefix=summary_prefix,
-    resolve_include_fn=None,
-  )
+  return _core.inc_filter_details_by_pattern(content, details_pattern, detail_content_pattern, summary_prefix)
 
 
 def _format_metadata_detail(metadata: dict, detail_name: str) -> str:
@@ -1099,7 +980,7 @@ def prefill_include(inc, container_file_path, h1_level_offset=0, hugo_base_dir="
 
 def prefill_includes(dir_path, file_name_filter=None, dry_run=False, *args, **kwargs):
   logging.info(f"Prefilling includes in {dir_path}")
-  library.apply_function(fn=MdFile.transform, dir_path=dir_path, content_transformer=lambda x, metadata: transform_includes_with_soup(x, metadata, transformer=prefill_include, *args, **kwargs), file_name_filter=file_name_filter, dry_run=dry_run)
+  return library.apply_function(fn=MdFile.transform, dir_path=dir_path, content_transformer=lambda x, metadata: transform_includes_with_soup(x, metadata, transformer=prefill_include, *args, **kwargs), file_name_filter=file_name_filter, dry_run=dry_run)
 
 
 _HASH_LOADING_RE = regex.compile(
@@ -1146,11 +1027,7 @@ def _match_loading_details_wrapper(text: str):
 
 
 def find_js_include_divs(content, skip_fenced_code: bool = True):
-  """Return balanced ``(s_open, e_open, body_start, body_end, e_close, open_tag)`` tuples for all ``js_include`` divs."""
-  return [
-    (blk.start, blk.open_end, blk.body_start, blk.body_end, blk.end, blk.open_tag)
-    for blk in parse_js_includes(content, recursive=True, skip_fenced_code=skip_fenced_code)
-  ]
+  return _core.inc_find_js_include_divs(content, skip_fenced_code=skip_fenced_code)
 
 
 def surgical_prefill_content(
@@ -1163,115 +1040,12 @@ def surgical_prefill_content(
   only_if_empty=False,
   skip_fenced_code=True,
 ):
-  """Refresh ``js_include`` prefills via exact string slicing without BeautifulSoup re-serialization.
-
-  Preserves ``<div ...>`` attributes, ``<details ...><summary>...{Loading}...</summary>`` wrapper headers,
-  and all surrounding Markdown/HTML byte-for-byte. When an outer ``js_include`` div is skipped by ``url_filter``,
-  descends into its nested ``js_include`` children so matching inner includes still get refreshed.
-  When ``only_if_empty=True``, skips non-empty outer ``js_include`` divs (and their children) so only
-  unfilled top-level ``js_include`` containers are populated.
-
-  Returns ``(updated_content, num_divs_updated)``.
-  """
   if only_if_prefilled and only_if_empty:
     raise ValueError("Cannot specify both only_if_prefilled and only_if_empty")
-  if "js_include" not in content:
-    return content, 0
-
-  all_divs = find_js_include_divs(content, skip_fenced_code=skip_fenced_code)
-  target_divs = []
-  covered = []
-  for d in sorted(all_divs, key=lambda x: (x[0], -(x[4] - x[0]))):
-    if any(a <= d[0] and d[4] <= b for a, b in covered):
-      continue
-    attrs = _extract_open_tag_attrs(d[5])
-    url = attrs.get("url", "")
-    if not url:
-      continue
-    if url_filter is not None:
-      matched = url_filter(url) if callable(url_filter) else bool(regex.search(url_filter, url))
-      if not matched:
-        continue
-    if only_if_empty and content[d[2] : d[3]].strip():
-      covered.append((d[0], d[4]))
-      continue
-    clean_url = url.split("#", 1)[0].split("?", 1)[0]
-    file_path = resolve_include_file_path(
-      url=clean_url,
-      hugo_base_dir=hugo_base_dir,
-      current_file_path=container_file_path,
-    )
-    if not file_path or str(file_path) == str(container_file_path) or not os.path.isfile(file_path):
-      continue
-    if only_if_prefilled and not content[d[2] : d[3]].strip():
-      continue
-    target_divs.append((d, url, attrs, str(file_path)))
-    covered.append((d[0], d[4]))
-
-  edits = []
-  for (d_start, open_end, b_start, b_end, _, open_tok), url, attrs, target_fp in target_divs:
-    if "data-inherited-filters" in attrs:
-      norm_attrs = _normalize_open_tag_inherited_filters(parse_open_tag_attrs(open_tok))
-      norm_open_tok = format_open_tag(norm_attrs)
-      if norm_open_tok != open_tok:
-        edits.append((d_start, open_end, norm_open_tok))
-    inc_meta, inc_content = MdFile(file_path=target_fp).read()
-    cur_body = content[b_start:b_end]
-    unquoted_body, stripped_levels = _strip_leading_blockquote(cur_body)
-    body_for_match = unquoted_body if stripped_levels > 0 else cur_body
-    loading_match = _match_loading_details_wrapper(body_for_match)
-    m_hash = None if loading_match else _HASH_LOADING_RE.match(body_for_match)
-    if loading_match:
-      blk, h_lvl_str, _inner_title = loading_match
-      old_inner = blk.body_raw
-      wrap_tail = body_for_match[blk.close_start:]
-      raw_nl = attrs.get("newlevelforh1") if attrs.get("newlevelforh1") is not None else h_lvl_str
-      h1_level = _effective_h1_level(raw_nl, default_level=2)
-      wrap_head = _set_summary_heading_level(body_for_match[:blk.body_start], h1_level)
-      rendered = _prepare_included_content(
-        inc_meta, inc_content, attrs, url, target_fp, container_file_path, h1_level, hugo_base_dir=hugo_base_dir
-      )
-      lead_ws = old_inner[: len(old_inner) - len(old_inner.lstrip())] or "\n\n"
-      trail_ws = old_inner[len(old_inner.rstrip()) :] or "\n"
-      new_body = wrap_head + lead_ws + rendered.strip() + trail_ws + wrap_tail
-    elif m_hash:
-      wrap_head, hashes, old_inner = m_hash.group(1), m_hash.group(2), m_hash.group(3)
-      raw_nl = attrs.get("newlevelforh1") if attrs.get("newlevelforh1") is not None else len(hashes)
-      h1_level = _effective_h1_level(raw_nl, default_level=2)
-      if isinstance(h1_level, int) and h1_level != len(hashes):
-        wrap_head = regex.sub(r"^(#+)(\s+)", ("#" * h1_level) + r"\2", wrap_head)
-      elif h1_level == "b[]":
-        wrap_head = regex.sub(r"^#+\s+(.+?)\s*$", r"**\1**\n", wrap_head)
-      rendered = _prepare_included_content(
-        inc_meta, inc_content, attrs, url, target_fp, container_file_path, h1_level, hugo_base_dir=hugo_base_dir
-      )
-      lead_ws = old_inner[: len(old_inner) - len(old_inner.lstrip())] or "\n"
-      trail_ws = old_inner[len(old_inner.rstrip()) :] or "\n\n"
-      new_body = wrap_head + lead_ws + rendered.strip() + trail_ws
-    else:
-      h1_level = _effective_h1_level(attrs.get("newlevelforh1"), default_level=2)
-      rendered = _prepare_included_content(
-        inc_meta, inc_content, attrs, url, target_fp, container_file_path, h1_level, hugo_base_dir=hugo_base_dir
-      )
-      new_body = "\n" + rendered.strip() + "\n"
-
-    quote_level = _parse_quote_level(attrs.get("quote"))
-    if quote_level > 0:
-      quoted = _quote_markdown(new_body.strip("\n"), quote_level)
-      new_body = "\n\n" + quoted + "\n\n" if quoted else "\n"
-    elif stripped_levels > 0 and (loading_match or m_hash):
-      new_body = "\n" + new_body.strip("\n") + "\n"
-
-    if new_body != cur_body:
-      edits.append((b_start, b_end, new_body))
-
-  if not edits:
-    return content, 0
-
-  out = content
-  for s, e, rep in sorted(edits, key=lambda x: x[0], reverse=True):
-    out = out[:s] + rep + out[e:]
-  return out, len(edits)
+  return _core.inc_surgical_prefill_content(
+    content, container_file_path, url_filter=url_filter,
+    hugo_base_dir=hugo_base_dir, only_if_prefilled=only_if_prefilled,
+    only_if_empty=only_if_empty, skip_fenced_code=skip_fenced_code)
 
 
 def surgical_prefill_includes(
@@ -1284,22 +1058,11 @@ def surgical_prefill_includes(
   only_if_empty=False,
   dry_run=False,
 ):
-  """Surgically refresh ``js_include`` prefills across ``dir_path`` while preserving ``{Loading}`` wrappers."""
   logging.info(f"Surgically prefilling includes in {dir_path}")
-  library.apply_function(
-    fn=MdFile.transform,
-    dir_path=dir_path,
-    content_transformer=lambda x, metadata: surgical_prefill_content(
-      x,
-      metadata["_file_path"],
-      url_filter=url_filter,
-      hugo_base_dir=hugo_base_dir,
-      only_if_prefilled=only_if_prefilled,
-      only_if_empty=only_if_empty,
-    )[0],
-    file_name_filter=file_name_filter,
-    dry_run=dry_run,
-  )
+  return _core.inc_surgical_prefill_includes(
+    dir_path, url_filter=url_filter, file_name_filter=file_name_filter,
+    hugo_base_dir=hugo_base_dir, only_if_prefilled=only_if_prefilled,
+    only_if_empty=only_if_empty, dry_run=dry_run)
 
 
 def surgical_prefill_transitive(
@@ -1314,143 +1077,14 @@ def surgical_prefill_transitive(
   max_passes=6,
   dry_run=False,
 ) -> set[str]:
-  """Propagate edits from ``changed_file_paths`` through all transitive ``js_include`` containers in topological waves.
+  return set(_core.inc_surgical_prefill_transitive(
+    dir_paths, list(changed_file_paths), hugo_base_dir=hugo_base_dir,
+    exclude_path_substrings=list(exclude_path_substrings),
+    skip_sources_with_empty_includes=skip_sources_with_empty_includes,
+    only_if_prefilled=only_if_prefilled,
+    require_balanced_tags=require_balanced_tags,
+    max_passes=max_passes, dry_run=dry_run))
 
-  :param dir_paths: A single directory path or sequence of root directories to scan for ``js_include`` container ``.md`` files.
-  :param changed_file_paths: Iterable of modified source Markdown file paths whose changes should propagate upward.
-  :param hugo_base_dir: Base parent directory of Hugo repositories (e.g. ``/home/vvasuki/gitland/vishvAsa``).
-  :param exclude_path_substrings: Substrings of directory/file paths to skip completely (e.g. ``("shatapatha-brAhmaNam",)``).
-  :param skip_sources_with_empty_includes: When ``True``, skip pulling from an intermediate file that still has empty ``js_include`` divs.
-  :param require_balanced_tags: When ``True``, refuse any update that unbalances a previously balanced ``<details>`` or ``<div>`` count.
-  :param max_passes: Maximum topological propagation waves.
-  :param dry_run: When ``True``, compute the set of affected container files without writing to disk.
-  :return: Set of container file paths updated across all waves.
-  """
-  if isinstance(dir_paths, (str, os.PathLike)):
-    roots = [os.fspath(dir_paths)]
-  else:
-    roots = [os.fspath(p) for p in dir_paths]
-
-  abs_url_cache: dict[str, str | None] = {}
-  rev_deps: dict[str, set[str]] = {}
-
-  def _resolve_abs(url: str, container_fp: str) -> str | None:
-    if url.startswith("/"):
-      if url in abs_url_cache:
-        return abs_url_cache[url]
-      tgt = resolve_include_file_path(url=url, hugo_base_dir=hugo_base_dir, current_file_path=container_fp)
-      res = os.path.abspath(tgt) if tgt else None
-      abs_url_cache[url] = res
-      return res
-    tgt = resolve_include_file_path(url=url, hugo_base_dir=hugo_base_dir, current_file_path=container_fp)
-    return os.path.abspath(tgt) if tgt else None
-
-  def _index_host_urls(fp: str, txt: str) -> None:
-    for blk in parse_js_includes(txt, recursive=True, require_url=True):
-      tgt_abs = _resolve_abs(blk.url, fp)
-      if tgt_abs:
-        rev_deps.setdefault(tgt_abs, set()).add(fp)
-
-  seen_cands: set[str] = set()
-  for root in roots:
-    if not os.path.exists(root):
-      continue
-    for dirpath, dirnames, filenames in os.walk(root):
-      dirnames[:] = [
-        d for d in dirnames
-        if d != ".git" and not (exclude_path_substrings and any(ex in d for ex in exclude_path_substrings))
-      ]
-      if exclude_path_substrings and any(ex in dirpath for ex in exclude_path_substrings):
-        continue
-      for fn in sorted(filenames):
-        if not fn.endswith(".md"):
-          continue
-        fp = os.path.abspath(os.path.join(dirpath, fn))
-        if fp in seen_cands:
-          continue
-        if exclude_path_substrings and any(ex in fp for ex in exclude_path_substrings):
-          continue
-        try:
-          with open(fp, encoding="utf-8") as f:
-            txt = f.read()
-        except UnicodeDecodeError:
-          logging.warning(f"Skipping non-UTF-8 file in surgical_prefill_transitive: {fp}")
-          continue
-        if "js_include" in txt:
-          seen_cands.add(fp)
-          _index_host_urls(fp, txt)
-
-  unfilled_cache: dict[str, bool] = {}
-  in_memory_texts: dict[str, str] = {}
-
-  def _has_empty_nested_include(fp: str) -> bool:
-    if fp in unfilled_cache:
-      return unfilled_cache[fp]
-    txt = in_memory_texts.get(fp)
-    if txt is None:
-      try:
-        with open(fp, encoding="utf-8") as f:
-          txt = f.read()
-      except UnicodeDecodeError:
-        logging.warning(f"Skipping non-UTF-8 include target in surgical_prefill_transitive: {fp}")
-        unfilled_cache[fp] = False
-        return False
-    if "js_include" not in txt:
-      unfilled_cache[fp] = False
-      return False
-    divs = find_js_include_divs(txt)
-    res = any(not txt[bs:be].strip() for _, _, bs, be, _, _ in divs)
-    unfilled_cache[fp] = res
-    return res
-
-  frontier: set[str] = {os.path.abspath(os.fspath(p)) for p in changed_file_paths if p}
-  expanded_sources: set[str] = set()
-  touched_files: set[str] = set()
-  pass_num = 0
-
-  while frontier and pass_num < max_passes:
-    pass_num += 1
-    expanded_sources.update(frontier)
-    wave_candidates = sorted({fp for src in frontier for fp in rev_deps.get(src, ())})
-    newly_changed: set[str] = set()
-    for fp in wave_candidates:
-      orig = in_memory_texts.get(fp)
-      if orig is None:
-        with open(fp, encoding="utf-8") as f:
-          orig = f.read()
-
-      def _url_match(url: str, _fp: str = fp, _front: set[str] = frontier) -> bool:
-        tgt_abs = _resolve_abs(url, _fp)
-        if not tgt_abs or tgt_abs not in _front:
-          return False
-        if skip_sources_with_empty_includes and _has_empty_nested_include(tgt_abs):
-          return False
-        return True
-
-      updated, n_divs = surgical_prefill_content(
-        orig,
-        fp,
-        url_filter=_url_match,
-        hugo_base_dir=hugo_base_dir,
-        only_if_prefilled=only_if_prefilled,
-      )
-      if n_divs > 0 and updated != orig:
-        if require_balanced_tags:
-          if has_balanced_tags(orig) and not has_balanced_tags(updated):
-            logging.warning(f"Skipping unbalanced transitive prefill in {fp}")
-            continue
-        if dry_run:
-          in_memory_texts[fp] = updated
-        else:
-          with open(fp, "w", encoding="utf-8") as f:
-            f.write(updated)
-        touched_files.add(fp)
-        unfilled_cache.pop(fp, None)
-        _index_host_urls(fp, updated)
-        if fp not in expanded_sources:
-          newly_changed.add(fp)
-    frontier = newly_changed
-  return touched_files
 
 def include_to_details(inc, container_file_path, title, url_pattern=None, prefill=False, hugo_base_dir="/home/vvasuki/gitland/vishvAsa", *args, **kwargs):
   """To be used with transform_includes_with_soup: convert a prefilled include into a plain details block.
@@ -1535,124 +1169,10 @@ def deinclude_content(
   hugo_base_dir="/home/vvasuki/gitland/vishvAsa",
   skip_fenced_code=True,
 ):
-  """Inline matching ``js_include`` divs directly into ``content`` via balanced string slicing.
-
-  Preserves surrounding Markdown, Hugo shortcodes, and unmatched ``js_include`` divs byte-for-byte.
-  For each matched ``js_include`` div:
-
-  - When ``prefill=True``, reads fresh content from the resolved included file (refreshing nested
-    ``js_include`` blocks, adjusting heading levels, and fixing relative URLs). Otherwise extracts
-    the already-prefilled body while stripping any outer ``{Loading}`` ``<details>`` or heading wrapper.
-  - Strips the outer ``<div class="js_include" ...> ... </div>``, ``{Loading}`` markers, and
-    ``<hN>...</hN>`` tags inside ``<summary>``.
-  - Preserves open vs. collapsed state (``<details open>`` vs. ``<details>``) when
-    ``preserve_open_state=True``; otherwise emits ``<details open>``.
-  - ``title`` may be ``None`` (derive from ``title="..."`` attribute, cleaned summary, or included
-    file frontmatter; titleless ``includetitle="false"`` includes inline bare content), a ``str``,
-    or a callable ``title(url, open_tag, default_title) -> str | None``.
-
-  Returns ``(updated_content, deincluded_file_paths)``.
-  """
-  if "js_include" not in content:
-    return content, []
-
-  all_divs = find_js_include_divs(content, skip_fenced_code=skip_fenced_code)
-  target_divs = []
-  covered = []
-  for d in sorted(all_divs, key=lambda x: (x[0], -(x[4] - x[0]))):
-    if any(a <= d[0] and d[4] <= b for a, b in covered):
-      continue
-    open_tok = d[5]
-    attrs = _extract_open_tag_attrs(open_tok)
-    url = attrs.get("url", "")
-    if not url:
-      continue
-    if url_filter is not None:
-      matched = url_filter(url) if callable(url_filter) else bool(regex.search(url_filter, url))
-      if not matched:
-        continue
-    clean_url = url.split("#", 1)[0].split("?", 1)[0]
-    file_path = resolve_include_file_path(
-      url=clean_url,
-      hugo_base_dir=hugo_base_dir,
-      current_file_path=container_file_path,
-    )
-    if prefill and (not file_path or str(file_path) == str(container_file_path) or not os.path.isfile(file_path)):
-      logging.warning(f"Skipping deinclude of unresolved/self url={url} in {container_file_path}")
-      continue
-    target_divs.append((d, url, attrs, str(file_path) if file_path else None))
-    covered.append((d[0], d[4]))
-
-  if not target_divs:
-    return content, []
-
-  edits = []
-  deincluded_paths = []
-  for (s_open, _, b_start, b_end, e_close, open_tok), url, attrs, target_fp in target_divs:
-    cur_body = content[b_start:b_end]
-    quote_level = _parse_quote_level(attrs.get("quote"))
-    existing_inner, existing_summary, existing_h1, existing_open = _extract_existing_wrapper(
-      cur_body, max_quote_levels=quote_level
-    )
-
-    has_class_attr = "class" in attrs
-    classes = attrs.get("class", "").split()
-    is_collapsed = "collapsed" in classes
-    raw_nl = existing_h1 if existing_h1 is not None else attrs.get("newlevelforh1")
-    h1_level = _effective_h1_level(raw_nl, default_level=2)
-
-    inc_meta = {}
-    if prefill:
-      inc_meta, inc_content = MdFile(file_path=target_fp).read()
-      rendered = _prepare_included_content(
-        inc_meta,
-        inc_content,
-        attrs,
-        url,
-        target_fp,
-        container_file_path,
-        h1_level,
-        prefill_nested=True,
-        hugo_base_dir=hugo_base_dir,
-      )
-      inner_body = rendered.strip()
-    else:
-      inner_body = filter_details_by_pattern(
-        existing_inner,
-        attrs.get("detailspattern"),
-        attrs.get("detailcontentpattern"),
-      )
-
-    default_title, _ = _resolve_title_from_attrs(attrs, inc_meta, fallback_title=existing_summary)
-
-    if callable(title):
-      final_title = title(url, open_tok, default_title) or ""
-    elif title is not None:
-      final_title = title
-    else:
-      final_title = default_title
-
-    if final_title:
-      if preserve_open_state:
-        is_open = (not is_collapsed) if has_class_attr else (existing_open if existing_open is not None else True)
-      else:
-        is_open = True
-      open_attr = " open" if is_open else ""
-      sep = "\n" if inner_body.startswith("<details") else "\n\n"
-      replacement = f"<details{open_attr}><summary>{final_title}</summary>{sep}{inner_body}\n</details>"
-    else:
-      replacement = inner_body
-    if quote_level > 0:
-      replacement = _quote_markdown(replacement, quote_level)
-
-    edits.append((s_open, e_close, replacement))
-    if target_fp:
-      deincluded_paths.append(os.path.abspath(target_fp))
-
-  out = content
-  for s, e, rep in sorted(edits, key=lambda x: x[0], reverse=True):
-    out = out[:s] + rep + out[e:]
-  return out, deincluded_paths
+  return _core.inc_deinclude_content(
+    content, container_file_path, url_filter=url_filter, prefill=prefill,
+    title=title, preserve_open_state=preserve_open_state,
+    hugo_base_dir=hugo_base_dir, skip_fenced_code=skip_fenced_code)
 
 
 def _find_referenced_paths(
@@ -1776,76 +1296,16 @@ def deinclude(
   hugo_base_dir="/home/vvasuki/gitland/vishvAsa",
   dry_run=False,
 ) -> dict[str, set[str]]:
-  """Inline matching ``js_include`` divs across ``dir_path`` and optionally delete the included source files.
-
-  When ``delete_included_files=True`` and ``reference_check_roots`` is provided (a path or sequence of root
-  directories), any included file still referenced elsewhere under ``reference_check_roots`` is kept instead
-  of deleted and reported under ``"retained_referenced_files"``.
-
-  Returns ``{"updated_files": set[str], "deleted_files": set[str], "retained_referenced_files": set[str]}``.
-  """
   logging.info(f"De-including in {dir_path} (dry_run={dry_run}, delete_included_files={delete_included_files})")
-  md_files = library.get_md_files_from_path(
-    dir_path=dir_path,
-    file_pattern=file_pattern,
-    file_name_filter=file_name_filter,
-  )
+  return _core.inc_deinclude(
+    dir_path, url_filter=url_filter, file_name_filter=file_name_filter,
+    file_pattern=file_pattern, prefill=prefill, title=title,
+    preserve_open_state=preserve_open_state,
+    delete_included_files=delete_included_files,
+    reference_check_roots=reference_check_roots,
+    require_balanced_tags=require_balanced_tags,
+    hugo_base_dir=hugo_base_dir, dry_run=dry_run)
 
-  updated_files: set[str] = set()
-  in_memory_texts: dict[str, str] = {}
-  candidate_deletes: set[str] = set()
-
-  for md_file in md_files:
-    fp = os.path.abspath(md_file.file_path)
-    with open(fp, encoding="utf-8") as f:
-      orig = f.read()
-    if "js_include" not in orig:
-      continue
-    updated, deincluded_paths = deinclude_content(
-      orig,
-      fp,
-      url_filter=url_filter,
-      prefill=prefill,
-      title=title,
-      preserve_open_state=preserve_open_state,
-      hugo_base_dir=hugo_base_dir,
-    )
-    if updated == orig:
-      continue
-    if require_balanced_tags:
-      if has_balanced_tags(orig) and not has_balanced_tags(updated):
-        logging.warning(f"Skipping unbalanced deinclude in {fp}")
-        continue
-    in_memory_texts[fp] = updated
-    updated_files.add(fp)
-    candidate_deletes.update(deincluded_paths)
-    if not dry_run:
-      with open(fp, "w", encoding="utf-8") as f:
-        f.write(updated)
-
-  retained_referenced_files: set[str] = set()
-  deleted_files: set[str] = set()
-  if delete_included_files and candidate_deletes:
-    if reference_check_roots is not None:
-      retained_referenced_files = _find_referenced_paths(
-        candidate_paths=candidate_deletes,
-        reference_check_roots=reference_check_roots,
-        in_memory_texts=in_memory_texts,
-        hugo_base_dir=hugo_base_dir,
-      )
-    to_delete = sorted(p for p in (candidate_deletes - retained_referenced_files) if os.path.isfile(p))
-    for p in to_delete:
-      deleted_files.add(p)
-      if not dry_run:
-        os.remove(p)
-    for p in sorted(retained_referenced_files):
-      logging.warning(f"Retaining still-referenced included file: {p}")
-
-  return {
-    "updated_files": updated_files,
-    "deleted_files": deleted_files,
-    "retained_referenced_files": retained_referenced_files,
-  }
 
 def alt_include_adder(inc, current_file_path, source_dir, alt_dirs, hugo_base_dir="/home/vvasuki/gitland/vishvAsa"):
   """To be used with transform_include_lines.

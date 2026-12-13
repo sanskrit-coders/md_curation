@@ -1,6 +1,5 @@
-import regex
+"""Thin Python shell over the Rust core (`md_curation._core`)."""
 
-def replace_tags(content):
-  content = regex.sub("<error>[^<]*?</error>", "", content)
-  content = regex.sub("<flag>([^<]*?)</flag>", r"\1[??]", content)
-  return content
+from md_curation import _core
+
+replace_tags = _core.ambuda_replace_tags

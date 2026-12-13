@@ -1,0 +1,75 @@
+[build-system]
+requires = ["maturin>=1.5,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "md_curation"
+version = "0.2.0"
+description = "Markdown curation toolkit: frontmatter, sections, details blocks, footnotes, includes, and library transforms (Rust core, Python shell)."
+readme = "README.md"
+requires-python = ">=3.12"
+license = { text = "MIT" }
+authors = [{ name = "Sanskrit programmers", email = "sanskrit-programmers@googlegroups.com" }]
+keywords = ["markdown", "sanskrit", "curation"]
+classifiers = [
+  "Programming Language :: Python :: 3",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+]
+dependencies = [
+  "curation_utils>=0.3.1",
+  "indic_transliteration>=2.3.108",
+  "regex",
+  "pandas",
+  "bs4",
+  "beautifulsoup4",
+  "toml",
+  "yamldown_unicode",
+  "markdown-it-py",
+  "more_itertools",
+  "tqdm",
+]
+
+[project.optional-dependencies]
+test = ["pytest"]
+extras = [
+  "editdistance",
+  "scipy",
+  "lxml",
+  "aksharamukha",
+  "requests",
+  "roman",
+  "wordcloud",
+  "pypandoc",
+  "pillow",
+  "doc_curation",
+]
+all = [
+  "curation_utils>=0.3.1",
+  "indic_transliteration>=2.3.108",
+  "regex",
+  "pandas",
+  "bs4",
+  "beautifulsoup4",
+  "toml",
+  "yamldown_unicode",
+  "markdown-it-py",
+  "more_itertools",
+  "tqdm",
+  "editdistance",
+  "scipy",
+  "lxml",
+  "aksharamukha",
+  "requests",
+  "roman",
+  "wordcloud",
+  "pypandoc",
+  "pillow",
+  "doc_curation",
+]
+
+[tool.maturin]
+manifest-path = "python/Cargo.toml"
+python-source = "."
+module-name = "md_curation._core"
+features = []

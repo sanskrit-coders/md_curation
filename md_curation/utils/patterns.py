@@ -1,46 +1,43 @@
-# Can't have look-behind (?<=\n|^) because: "Invalid regular expression: look-behind requires fixed-width pattern" (Which regex environment??)
-from indic_transliteration.sanscript.schemes.brahmic import accent
-from indic_transliteration.sanscript.schemes.brahmic import DevanagariScheme
+"""Thin Python shell over the Rust core (`md_curation._core.patterns`)."""
 
+from md_curation._core import patterns as _patterns
 
-PATTERN_NUM_SUTRA = r"(?<=\n)([०-९\.]+) +.+(?=\n|$)"
-PATTERN_SUTRA_DANDA = r"(\S.+)॥ *([०-९\d\.\-–]+) *॥"
-PATTERN_SHLOKA = r"(?<=\n)([^#\s<>\[\(][^#<>]+?)॥\s*([०-९\d\.।]+)\s*॥.*?(?=\n|$)"
-PATTERN_2LINE_SHLOKA = r"(?<=\n|^)([^#\s<>\[\(][ \S]+?)।  +\n([^#\s<>\[\(][ \S]+?)[।॥ ]+\s*([०-९\d\.\-]+)\s*[।॥ ].*?(?=\n|$)"
-PATTERN_2LINE_SHLOKA_NUM_END = r"(?<=\n|^)([^#\s<>\[\(][ \S]+?)।?  +\n([^#\s<>\[\(][ \S]+?)\s*([०-९\d\.]+)\s*[।॥ ]*?(?=\n|$)"
-PATTERN_2LINE_SHLOKA_2LINE_SEP_NUM_END = r"(?<=\n|^)([^#\s<>\[\(][ \S]+?)।? *\n\n([^#\s<>\[\(][ \S]+?)\s*([०-९\d\.]+)\s*[।॥ ]*?(?=\n|$)"
-PATTERN_2LINE_SHLOKA_NO_NUM = r"(?<=\n|^)([^#\s<>\[\(][ \S]+?)।  +\n([^#\s<>\[\(][ \S]+?)[॥।].*?(?=\n|$)"
-PATTERN_4LINE_SHLOKA_2LINE_SEP_NUM_END = r"(?<=\n|^)([^#\s<>\[\(][ \S]+?) *\n\n([^#\s<>\[\(][ \S]+?) *। *\n\n([^#\s<>\[\(][ \S]+?) *\n\n([^#\s<>\[\(][ \S]+?)\s*([०-९\d\.]+)\s*[।॥ ]*?(?=\n|$)"
-PATTERN_MULTI_LINE_SHLOKA_DOUBLE_DANDA = r"(?<=\n|^)(([^#\s<>\[][ \S]+?)।?  +\n)+?([^#\s<>\[\(][ \S]+?)॥(.*?)(?=\n|$)"
-PATTERN_4LINE_SHLOKA = r"(?<=\n|^)(([^#\s<>\[][ \S]+?)।?  +\n){3}([^#\s<>\[\(][ \S]+?)॥ *([०-९\d\.\-–]+) *॥?.*?(?=\n|$)"
-PATTERN_4LINE_SHLOKA_PRENUM = r"(?<=\n|^)(?P<shloka_id>[०-९\d\.\-–]+) *(([^#\s<>\[][ \S]+?)।?  +\n){3}([^#\s<>\[\(][ \S]+?)॥ *(?=\n|$)"
-PATTERN_MULTI_LINE_SHLOKA = fr"(?<=\n|^)(([^#\s<>\[][ \S]+?)।?  +\n)+?([^#\s<>\[\(][ \S]+?)॥ *([०-९\d\.\-–]+) *॥?.*?(?=\n|$)"
-PATTERN_MULTI_LINE_SHLOKA_BOLDED = r"(?<=\n|^)\*\*(([^#\s<>\[][ \S]+?)।?  +\n){1,3}([^#\s<>\[\(][ \S]+?)॥ *([०-९\d\.]+) *॥\*\*.*?(?=\n|$)"
+ACCENTS = _patterns.ACCENTS
+ALL_DIGITS = _patterns.ALL_DIGITS
+DEVANAGARI = _patterns.DEVANAGARI
+DEVANAGARI_BLOCK = _patterns.DEVANAGARI_BLOCK
+DEVANAGARI_LINE_SYMBOLS = _patterns.DEVANAGARI_LINE_SYMBOLS
+DEVANAGARI_OR_LATIN_WORD = _patterns.DEVANAGARI_OR_LATIN_WORD
+FOOTNOTE_DEFINITION = _patterns.FOOTNOTE_DEFINITION
+JS_COMMENTS = _patterns.JS_COMMENTS
+LOWER_CASE_ISO = _patterns.LOWER_CASE_ISO
+NON_DEV_PUNCT = _patterns.NON_DEV_PUNCT
+PATTERN_2LINE_SHLOKA = _patterns.PATTERN_2LINE_SHLOKA
+PATTERN_2LINE_SHLOKA_2LINE_SEP_NUM_END = _patterns.PATTERN_2LINE_SHLOKA_2LINE_SEP_NUM_END
+PATTERN_2LINE_SHLOKA_NO_NUM = _patterns.PATTERN_2LINE_SHLOKA_NO_NUM
+PATTERN_2LINE_SHLOKA_NUM_END = _patterns.PATTERN_2LINE_SHLOKA_NUM_END
+PATTERN_4LINE_SHLOKA = _patterns.PATTERN_4LINE_SHLOKA
+PATTERN_4LINE_SHLOKA_2LINE_SEP_NUM_END = _patterns.PATTERN_4LINE_SHLOKA_2LINE_SEP_NUM_END
+PATTERN_4LINE_SHLOKA_PRENUM = _patterns.PATTERN_4LINE_SHLOKA_PRENUM
+PATTERN_BOLDED_QUOTED_SHLOKA = _patterns.PATTERN_BOLDED_QUOTED_SHLOKA
+PATTERN_BOLD_LINES = _patterns.PATTERN_BOLD_LINES
+PATTERN_DANDA_END_SHLOKA = _patterns.PATTERN_DANDA_END_SHLOKA
+PATTERN_MULTI_LINE_SHLOKA = _patterns.PATTERN_MULTI_LINE_SHLOKA
+PATTERN_MULTI_LINE_SHLOKA_BOLDED = _patterns.PATTERN_MULTI_LINE_SHLOKA_BOLDED
+PATTERN_MULTI_LINE_SHLOKA_DOUBLE_DANDA = _patterns.PATTERN_MULTI_LINE_SHLOKA_DOUBLE_DANDA
+PATTERN_NUM_SUTRA = _patterns.PATTERN_NUM_SUTRA
+PATTERN_SHLOKA = _patterns.PATTERN_SHLOKA
+PATTERN_SUTRA_DANDA = _patterns.PATTERN_SUTRA_DANDA
+PUNCT = _patterns.PUNCT
+TAMIL = _patterns.TAMIL
+TAMIL_BLOCK = _patterns.TAMIL_BLOCK
+TAMIL_ENG_DIGITS = _patterns.TAMIL_ENG_DIGITS
+UPPER_CASE_ISO = _patterns.UPPER_CASE_ISO
 
-## * instead of {1,4} would lead to timeouts.
-PATTERN_DANDA_END_SHLOKA = r"(?<=\n|^)([^#\s<>\[\(][ \S।॥]+?[।॥\s]*){1,4}॥\s*([०-९\d\.]+)\s*॥"
-
-PATTERN_BOLDED_QUOTED_SHLOKA = r"(?<=\n\n|^)\> \*\*([\s\S]+?[०-९ ]+॥.*)(?=\n\n)"
-PATTERN_BOLD_LINES = r"(?<=\n\n|^)\*\*([^*]+?)()\*\*(?= *\n\n)"
-
-FOOTNOTE_DEFINITION = r"\n(\[\^.+?\]):[\s\S]+?(?=[\n\[])"
-
-JS_COMMENTS = r"\+\+\+\([\s\S]+?\)\+\+\+"
-
-DEVANAGARI = DevanagariScheme.PATTERN_BASE_BLOCK
-DEVANAGARI_OR_LATIN_WORD = r"[\u0900-\u097F\w]+"
-# Devanagari patters - see sanscript.brahmic.DevanagariScheme
-ALL_DIGITS = r"[०-९\d೦-೯]"
-LOWER_CASE_ISO = "[a-zāīūṛr̥ēōṅñṇṭḍṣśḷṁṃḥḻṉṟäü]"
-UPPER_CASE_ISO = "[A-ZĀĪŪṚR̥ĒŌṄÑṆṬḌṢŚḶṀṂḤḺṈṞÜ]"
-ACCENTS = accent.ACCENTS_PATTERN
-NON_DEV_PUNCT = r"[\.\(\)\[\],;+\*_\-:'\"#$\^/%@~!&=]"
-# devanagarI block, accents, punctuations, spaces, digits
-DEVANAGARI_LINE_SYMBOLS = fr"[\u0900-ॿ\u1CD0-\u1CE8\u1CF9\u1CFA\uA8E0-\uA8F1\u0951-\u0954\u0957\.\(\)\[\],;+\*_\-:'\"#$\^/%@~!&= \t\d]"
-DEVANAGARI_BLOCK = fr"{DEVANAGARI}{DEVANAGARI_LINE_SYMBOLS}*"
-PUNCT = rf"[।॥{NON_DEV_PUNCT}]"
-
-TAMIL = "[ஂ-௺]"
-TAMIL_ENG_DIGITS = "[ஂ-௺0-9]" # \d matches ०-९ in py, but not in intellij!
-TAMIL_BLOCK = rf"(?<=^|\n)([^\n]*[ஂ-௺][^\n]*\n)+(?=$|\n)"
-
+# The Python original also imported these indic_transliteration names
+# (used to build the constants above). Re-export for compatibility.
+try:
+  from indic_transliteration.sanscript.schemes.brahmic import DevanagariScheme, accent  # noqa: F401
+except Exception:  # pragma: no cover
+  DevanagariScheme = None
+  accent = None
