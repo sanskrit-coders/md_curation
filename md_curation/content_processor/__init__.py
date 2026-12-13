@@ -25,7 +25,25 @@ for name in markdown_loggers:
 
 
 def transliterate(text, source_script=sanscript.IAST, dest_script=sanscript.DEVANAGARI, aksharamukha_pre_options=None, aksharamukha_post_options=None, *args, **kwargs):
-  return _core.transliterate(text, source_script, dest_script)
+  if source_script.lower().startswith("tamil"):
+    # Tamil keeps the Python aksharamukha path: the Rust core's vidyut-lipi
+    # Tamil mapping diverges (e.g. முதல் -> मुतल् vs मुदल्).
+    from indic_transliteration import aksharamukha_helper
+    if source_script.lower() == sanscript.TAMIL_SUB:
+      text = sanscript.SCHEMES[sanscript.TAMIL].transliterate_subscripted(text=text, _to=dest_script)
+    if dest_script in [sanscript.OPTITRANS]:
+      c = aksharamukha_helper.transliterate_tamil(text=text, dest_script=sanscript.DEVANAGARI)
+      c = sanscript.transliterate(data=c, _from=sanscript.DEVANAGARI, _to=dest_script)
+    else:
+      dest_script = dest_script.capitalize()
+      c = aksharamukha_helper.transliterate_tamil(text=text, dest_script=dest_script)
+  else:
+    return _core.transliterate(text, source_script, dest_script)
+  if dest_script == sanscript.DEVANAGARI:
+    c = regex.sub("(?<=[ँ-ॿ]):", "-", c)
+    c = regex.sub(r"\\?[\|।] *\\?[\|।]", "॥", c)
+    c = regex.sub(r"\\?[\|।]", "।", c)
+  return c
 
 
 def separate_tamil(text, *args, **kwargs):

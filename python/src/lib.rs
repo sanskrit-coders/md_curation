@@ -1312,8 +1312,12 @@ impl JsIncludeBlock {
   #[getter]
   fn body(&self) -> String { self.inner.body() }
 
-  fn attrs_dict(&self) -> Vec<(String, String)> {
-    self.inner.attrs_dict()
+  fn attrs_dict(&self, py: Python<'_>) -> PyResult<PyObject> {
+    let dict = PyDict::new(py);
+    for (k, v) in self.inner.attrs_dict() {
+      dict.set_item(k, v)?;
+    }
+    Ok(dict.to_object(py))
   }
 
   #[pyo3(signature = (name, default=None))]
@@ -6684,14 +6688,15 @@ fn inc_surgical_prefill_transitive(
   .map(|set| set.into_iter().collect())
 }
 
-fn deinclude_title_from_py(py: Python<'_>, title: &Option<PyObject>) -> (String, Option<Box<dyn Fn(&str, &str, &str) -> Option<String>>>) {
-  // Returns (fixed_title_or_empty, callable_box). Empty fixed + no callable = Default.
+fn deinclude_title_from_py(py: Python<'_>, title: &Option<PyObject>) -> (Option<String>, Option<Box<dyn Fn(&str, &str, &str) -> Option<String>>>) {
+  // Returns (fixed_title, callable_box). None fixed + no callable = Default;
+  // Some("") is an explicit empty title (no wrapper), matching Python semantics.
   match title {
-    None => (String::new(), None),
+    None => (None, None),
     Some(o) => Python::with_gil(|py| {
       let bound = o.bind(py);
       if bound.is_none() {
-        (String::new(), None)
+        (None, None)
       } else if bound.is_callable() {
         let oc = o.clone_ref(py);
         let f: Box<dyn Fn(&str, &str, &str) -> Option<String>> = Box::new(move |url: &str, open_tag: &str, default_title: &str| -> Option<String> {
@@ -6704,11 +6709,11 @@ fn deinclude_title_from_py(py: Python<'_>, title: &Option<PyObject>) -> (String,
             }
           })
         });
-        (String::new(), Some(f))
+        (None, Some(f))
       } else if let Ok(s) = bound.extract::<String>() {
-        (s, None)
+        (Some(s), None)
       } else {
-        (String::new(), None)
+        (None, None)
       }
     }),
   }
@@ -6734,8 +6739,8 @@ fn inc_deinclude_content(
   let (fixed, callable) = deinclude_title_from_py(py, &title);
   let title_ref = if let Some(f) = &callable {
     DeincludeTitle::Callable(f.as_ref())
-  } else if !fixed.is_empty() {
-    DeincludeTitle::Fixed(fixed.as_str())
+  } else if let Some(s) = &fixed {
+    DeincludeTitle::Fixed(s.as_str())
   } else {
     DeincludeTitle::Default
   };
@@ -6781,8 +6786,8 @@ fn inc_deinclude(
   let (fixed, callable) = deinclude_title_from_py(py, &title);
   let title_ref = if let Some(f) = &callable {
     DeincludeTitle::Callable(f.as_ref())
-  } else if !fixed.is_empty() {
-    DeincludeTitle::Fixed(fixed.as_str())
+  } else if let Some(s) = &fixed {
+    DeincludeTitle::Fixed(s.as_str())
   } else {
     DeincludeTitle::Default
   };

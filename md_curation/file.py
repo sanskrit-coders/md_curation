@@ -1,5 +1,10 @@
 """Thin Python shell over the Rust core (`md_curation._core`)."""
 
+# Re-exported for backwards compatibility (the pre-port module imported these
+# at top level and downstream code relies on `md_curation.file.file_helper`).
+from curation_utils import file_helper  # noqa: F401
+from indic_transliteration import sanscript  # noqa: F401
+
 from md_curation import _core
 
 __all__ = ["MdFile", "CHUNK_SIZE", "order_metadata", "has_toml_frontmatter", "parse_frontmatter_and_body"]
