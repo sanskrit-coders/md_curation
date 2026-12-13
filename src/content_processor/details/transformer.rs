@@ -282,12 +282,6 @@ pub fn detail_remover(content: &str, title_pattern: Option<&str>, css: DetailsCs
         if recursive && block.has_children {
           let new_body = rebuild(&block.body_raw, css, title_re, recursive)?;
           if new_body != block.body_raw {
-            let prefix: String = block.raw[..block.raw.len() - block.body_raw.len() - (block.raw.len() - {
-              // compute close tag from raw tail
-              let close_len = block.raw.chars().count() - block.close_start;
-              close_len
-            })].to_string();
-            let _ = prefix;
             let head = slice_chars(content, &map, block.start, block.body_start);
             let close = slice_chars(content, &map, block.close_start, block.end);
             piece = format!("{head}{new_body}{close}");
