@@ -11,6 +11,7 @@ use std::path::Path;
 use pyo3::create_exception;
 use pyo3::exceptions::{PyIOError, PyKeyError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
+use pyo3::IntoPyObjectExt;
 use pyo3::types::{PyAny, PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple};
 
 use md_curation::error::MdError;
@@ -141,13 +142,13 @@ fn svara_post_yogavaaha(text: &str) -> String {
 }
 
 #[pyfunction]
-fn word_count(py: Python<'_>, text: &str) -> PyResult<PyObject> {
+fn word_count(py: Python<'_>, text: &str) -> PyResult<Py<PyAny>> {
   let counts = md_curation::utils::text_utils::word_count(text);
   let dict = PyDict::new(py);
   for (k, v) in &counts {
     dict.set_item(k, v)?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -291,7 +292,7 @@ fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
   if obj.is_none() {
     return Ok(serde_json::Value::Null);
   }
-  if let Ok(b) = obj.downcast::<PyBool>() {
+  if let Ok(b) = obj.cast::<PyBool>() {
     return Ok(serde_json::Value::Bool(b.is_true()));
   }
   if let Ok(i) = obj.extract::<i64>() {
@@ -319,21 +320,21 @@ fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
       return Ok(serde_json::Value::String(s));
     }
   }
-  if let Ok(list) = obj.downcast::<PyList>() {
+  if let Ok(list) = obj.cast::<PyList>() {
     let mut out = Vec::new();
     for item in list.iter() {
       out.push(py_to_json(&item)?);
     }
     return Ok(serde_json::Value::Array(out));
   }
-  if let Ok(tuple) = obj.downcast::<PyTuple>() {
+  if let Ok(tuple) = obj.cast::<PyTuple>() {
     let mut out = Vec::new();
     for item in tuple.iter() {
       out.push(py_to_json(&item)?);
     }
     return Ok(serde_json::Value::Array(out));
   }
-  if let Ok(dict) = obj.downcast::<PyDict>() {
+  if let Ok(dict) = obj.cast::<PyDict>() {
     let mut map = serde_json::Map::new();
     for (k, v) in dict.iter() {
       let key: String = k
@@ -349,33 +350,33 @@ fn py_to_json(obj: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
   )))
 }
 
-fn json_to_py(py: Python<'_>, v: &serde_json::Value) -> PyResult<PyObject> {
+fn json_to_py(py: Python<'_>, v: &serde_json::Value) -> PyResult<Py<PyAny>> {
   Ok(match v {
     serde_json::Value::Null => py.None(),
-    serde_json::Value::Bool(b) => b.to_object(py),
+    serde_json::Value::Bool(b) => b.into_py_any(py).expect("into_py_any"),
     serde_json::Value::Number(n) => {
       if let Some(i) = n.as_i64() {
-        i.to_object(py)
+        i.into_py_any(py).expect("into_py_any")
       } else if let Some(u) = n.as_u64() {
-        u.to_object(py)
+        u.into_py_any(py).expect("into_py_any")
       } else {
-        n.as_f64().unwrap_or(0.0).to_object(py)
+        n.as_f64().unwrap_or(0.0).into_py_any(py).expect("into_py_any")
       }
     }
-    serde_json::Value::String(s) => s.to_object(py),
+    serde_json::Value::String(s) => s.into_py_any(py).expect("into_py_any"),
     serde_json::Value::Array(arr) => {
       let list = PyList::empty(py);
       for item in arr {
         list.append(json_to_py(py, item)?)?;
       }
-      list.to_object(py)
+      list.into_py_any(py).expect("into_py_any")
     }
     serde_json::Value::Object(map) => {
       let dict = PyDict::new(py);
       for (k, val) in map {
         dict.set_item(k, json_to_py(py, val)?)?;
       }
-      dict.to_object(py)
+      dict.into_py_any(py).expect("into_py_any")
     }
   })
 }
@@ -387,7 +388,7 @@ fn py_dict_to_metadata(dict: &Bound<'_, PyDict>) -> PyResult<Metadata> {
   }
 }
 
-fn metadata_to_py_dict(py: Python<'_>, metadata: &Metadata) -> PyResult<PyObject> {
+fn metadata_to_py_dict(py: Python<'_>, metadata: &Metadata) -> PyResult<Py<PyAny>> {
   json_to_py(py, &serde_json::Value::Object(metadata.clone()))
 }
 
@@ -481,7 +482,7 @@ impl MdFile {
     py: Python<'_>,
     raw_text: &str,
     frontmatter_type: Option<Bound<'_, PyAny>>,
-  ) -> PyResult<(PyObject, String)> {
+  ) -> PyResult<(Py<PyAny>, String)> {
     let fm = fm_from_py(frontmatter_type.as_ref())?;
     let (metadata, body) = conv(md_curation::file::MdFile::from_string(raw_text, fm))?;
     Ok((metadata_to_py_dict(py, &metadata)?, body))
@@ -499,7 +500,7 @@ impl MdFile {
     conv(md_curation::file::MdFile::format_toml_md(&meta, content))
   }
 
-  fn read(&mut self, py: Python<'_>) -> PyResult<(PyObject, String)> {
+  fn read(&mut self, py: Python<'_>) -> PyResult<(Py<PyAny>, String)> {
     let (metadata, content) = conv(self.inner.read())?;
     Ok((metadata_to_py_dict(py, &metadata)?, content))
   }
@@ -602,7 +603,7 @@ impl MdFile {
   fn replace_content_metadata(
     &mut self,
     py: Python<'_>,
-    new_content: Option<PyObject>,
+    new_content: Option<Py<PyAny>>,
     new_metadata: Option<Bound<'_, PyDict>>,
     dry_run: bool,
     silent: bool,
@@ -641,7 +642,7 @@ impl MdFile {
   ) -> PyResult<()> {
     let mut sources: Vec<md_curation::file::MdFile> = Vec::new();
     for obj in &source_mds {
-      if let Ok(mf) = obj.downcast::<MdFile>() {
+      if let Ok(mf) = obj.cast::<MdFile>() {
         sources.push(mf.borrow().inner.clone());
       } else if let Ok(s) = obj.extract::<String>() {
         sources.push(md_curation::file::MdFile::new(s, None));
@@ -668,7 +669,7 @@ impl MdFile {
     dry_run: bool,
     max_length: usize,
     max_depth: Option<i64>,
-    split_sections_filter: Option<PyObject>,
+    split_sections_filter: Option<Py<PyAny>>,
   ) -> PyResult<()> {
     let target_fm = FrontmatterType::from_str(target_frontmantter_type)
       .ok_or_else(|| PyValueError::new_err(format!("invalid target_frontmantter_type: {target_frontmantter_type:?}")))?;
@@ -680,7 +681,7 @@ impl MdFile {
         let self_path = self_path.clone();
         let filter: Box<dyn Fn(&[md_curation::content_processor::section_helper::Section], &md_curation::file::MdFile) -> bool> =
           Box::new(move |sections, _md| {
-            Python::with_gil(|py| {
+            Python::attach(|py| {
               let py_sections = PyList::empty(py);
               for s in sections {
                 let py_sec = Section::from_core(py, s).expect("section conversion");
@@ -718,12 +719,12 @@ impl MdFile {
   fn transform(
     &mut self,
     py: Python<'_>,
-    content_transformer: Option<PyObject>,
-    metadata_transformer: Option<PyObject>,
+    content_transformer: Option<Py<PyAny>>,
+    metadata_transformer: Option<Py<PyAny>>,
     dry_run: bool,
     args: &Bound<'_, PyTuple>,
     kwargs: Option<&Bound<'_, PyDict>>,
-  ) -> PyResult<Option<PyObject>> {
+  ) -> PyResult<Option<Py<PyAny>>> {
     let (mut metadata, mut content) = conv(self.inner.read())?;
     metadata.insert(
       "_file_path".to_string(),
@@ -732,7 +733,7 @@ impl MdFile {
     let mut update_needed = false;
     if let Some(ct) = &content_transformer {
       let meta_py = metadata_to_py_dict(py, &metadata)?;
-      let mut call_args: Vec<PyObject> = vec![content.clone().into_pyobject(py)?.into_any().unbind()];
+      let mut call_args: Vec<Py<PyAny>> = vec![content.clone().into_pyobject(py)?.into_any().unbind()];
       // Build (content, metadata=..., *args, **kwargs) call manually.
       let kwargs_dict = kwargs.cloned().unwrap_or_else(|| PyDict::new(py));
       kwargs_dict.set_item("metadata", meta_py.bind(py).clone())?;
@@ -754,14 +755,14 @@ impl MdFile {
     if let Some(mt) = &metadata_transformer {
       let meta_copy = metadata.clone();
       let meta_py = metadata_to_py_dict(py, &meta_copy)?;
-      let mut call_args: Vec<PyObject> = vec![content.clone().into_pyobject(py)?.into_any().unbind(), meta_py.clone_ref(py)];
+      let mut call_args: Vec<Py<PyAny>> = vec![content.clone().into_pyobject(py)?.into_any().unbind(), meta_py.clone_ref(py)];
       for a in args.iter() {
         call_args.push(a.unbind());
       }
       let mt_bound = mt.bind(py);
       let args_tuple = PyTuple::new(py, call_args)?;
       let result = mt_bound.call(args_tuple, kwargs)?;
-      let new_meta_obj: Bound<'_, PyDict> = result.downcast_into()?;
+      let new_meta_obj: Bound<'_, PyDict> = result.cast_into()?;
       let new_metadata = py_dict_to_metadata(&new_meta_obj)?;
       update_needed |= metadata != new_metadata;
       metadata = new_metadata;
@@ -792,14 +793,14 @@ struct Section {
 }
 
 impl Section {
-  fn from_core(py: Python<'_>, s: &md_curation::content_processor::section_helper::Section) -> PyResult<PyObject> {
+  fn from_core(py: Python<'_>, s: &md_curation::content_processor::section_helper::Section) -> PyResult<Py<PyAny>> {
     Ok(Py::new(
       py,
       Section {
         inner: s.clone(),
       },
     )?
-    .to_object(py))
+    .into_py_any(py).expect("into_py_any"))
   }
 }
 
@@ -912,8 +913,9 @@ struct HeadingMatchRef {
   end: usize,
 }
 
-impl<'py> FromPyObject<'py> for HeadingMatchRef {
-  fn extract_bound(obj: &Bound<'py, PyAny>) -> PyResult<Self> {
+impl<'a, 'py> FromPyObject<'a, 'py> for HeadingMatchRef {
+  type Error = PyErr;
+  fn extract(obj: Borrowed<'a, 'py, PyAny>) -> PyResult<Self> {
     let h: PyRef<'py, HeadingMatch> = obj.extract()?;
     Ok(Self {
       level: h.level,
@@ -1177,7 +1179,7 @@ impl DetailTitleCapture {
   #[new]
   #[pyo3(signature = (block, key))]
   fn new(block: &Bound<'_, PyAny>, key: String) -> PyResult<Self> {
-    let block_ref = block.downcast::<DetailBlock>()?;
+    let block_ref = block.cast::<DetailBlock>()?;
     Ok(Self {
       inner: md_curation::content_processor::details::common::DetailTitleCapture {
         block: block_ref.borrow().inner.clone(),
@@ -1312,12 +1314,12 @@ impl JsIncludeBlock {
   #[getter]
   fn body(&self) -> String { self.inner.body() }
 
-  fn attrs_dict(&self, py: Python<'_>) -> PyResult<PyObject> {
+  fn attrs_dict(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
     let dict = PyDict::new(py);
     for (k, v) in self.inner.attrs_dict() {
       dict.set_item(k, v)?;
     }
-    Ok(dict.to_object(py))
+    Ok(dict.into_py_any(py).expect("into_py_any"))
   }
 
   #[pyo3(signature = (name, default=None))]
@@ -1452,10 +1454,10 @@ impl Include {
   #[setter]
   fn set_title(&mut self, v: Option<String>) { self.inner.title = v; }
   #[getter]
-  fn h1_level(&self, py: Python<'_>) -> PyObject {
+  fn h1_level(&self, py: Python<'_>) -> Py<PyAny> {
     match &self.inner.h1_level {
-      Some(md_curation::content_processor::include::model::IncludeH1Level::Int(i)) => i.to_object(py),
-      Some(md_curation::content_processor::include::model::IncludeH1Level::Str(s)) => s.to_object(py),
+      Some(md_curation::content_processor::include::model::IncludeH1Level::Int(i)) => i.into_py_any(py).expect("into_py_any"),
+      Some(md_curation::content_processor::include::model::IncludeH1Level::Str(s)) => s.into_py_any(py).expect("into_py_any"),
       None => py.None(),
     }
   }
@@ -1470,10 +1472,10 @@ impl Include {
   #[setter]
   fn set_extra_attributes(&mut self, v: String) { self.inner.extra_attributes = v; }
   #[getter]
-  fn include_title(&self, py: Python<'_>) -> PyObject {
+  fn include_title(&self, py: Python<'_>) -> Py<PyAny> {
     match &self.inner.include_title {
-      Some(md_curation::content_processor::include::model::IncludeTitle::Bool(b)) => b.to_object(py),
-      Some(md_curation::content_processor::include::model::IncludeTitle::Str(s)) => s.to_object(py),
+      Some(md_curation::content_processor::include::model::IncludeTitle::Bool(b)) => b.into_py_any(py).expect("into_py_any"),
+      Some(md_curation::content_processor::include::model::IncludeTitle::Str(s)) => s.into_py_any(py).expect("into_py_any"),
       None => py.None(),
     }
   }
@@ -1546,8 +1548,8 @@ impl Footnote {
 }
 
 
-fn py_tuple_from_objs(py: Python<'_>, objs: Vec<PyObject>) -> PyResult<PyObject> {
-  Ok(pyo3::types::PyTuple::new(py, objs)?.to_object(py))
+fn py_tuple_from_objs(py: Python<'_>, objs: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
+  Ok(pyo3::types::PyTuple::new(py, objs)?.into_py_any(py).expect("into_py_any"))
 }
 
 // ---------- include report types ----------
@@ -1657,11 +1659,11 @@ impl IncludeAuditReportPy {
   fn new(broken_includes: Vec<Bound<'_, PyAny>>, unbalanced_files: Vec<Bound<'_, PyAny>>, scanned_files: usize) -> PyResult<Self> {
     let mut bi = Vec::new();
     for item in &broken_includes {
-      bi.push(item.downcast::<BrokenIncludePy>()?.borrow().inner.clone());
+      bi.push(item.cast::<BrokenIncludePy>()?.borrow().inner.clone());
     }
     let mut uf = Vec::new();
     for item in &unbalanced_files {
-      uf.push(item.downcast::<TagBalanceIssuePy>()?.borrow().inner.clone());
+      uf.push(item.cast::<TagBalanceIssuePy>()?.borrow().inner.clone());
     }
     Ok(Self {
       inner: md_curation::content_processor::include::seeker::IncludeAuditReport {
@@ -1672,13 +1674,13 @@ impl IncludeAuditReportPy {
     })
   }
   #[getter]
-  fn broken_includes(&self, py: Python<'_>) -> PyResult<PyObject> {
-    let objs: Vec<PyObject> = self.inner.broken_includes.iter().map(|b| BrokenIncludePy::from_core(b.clone()).into_pyobject(py).map(|o| o.to_object(py))).collect::<PyResult<Vec<PyObject>>>()?;
+  fn broken_includes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let objs: Vec<Py<PyAny>> = self.inner.broken_includes.iter().map(|b| BrokenIncludePy::from_core(b.clone()).into_pyobject(py).map(|o| o.into_py_any(py).expect("into_py_any"))).collect::<PyResult<Vec<Py<PyAny>>>>()?;
     py_tuple_from_objs(py, objs)
   }
   #[getter]
-  fn unbalanced_files(&self, py: Python<'_>) -> PyResult<PyObject> {
-    let objs: Vec<PyObject> = self.inner.unbalanced_files.iter().map(|b| TagBalanceIssuePy::from_core(b.clone()).into_pyobject(py).map(|o| o.to_object(py))).collect::<PyResult<Vec<PyObject>>>()?;
+  fn unbalanced_files(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let objs: Vec<Py<PyAny>> = self.inner.unbalanced_files.iter().map(|b| TagBalanceIssuePy::from_core(b.clone()).into_pyobject(py).map(|o| o.into_py_any(py).expect("into_py_any"))).collect::<PyResult<Vec<Py<PyAny>>>>()?;
     py_tuple_from_objs(py, objs)
   }
   #[getter]
@@ -1760,7 +1762,7 @@ impl VpIncludeTitleAuditReportPy {
   ) -> PyResult<Self> {
     let mut vlist = Vec::new();
     for item in &violations {
-      vlist.push(item.downcast::<VpIncludeTitleViolationPy>()?.borrow().inner.clone());
+      vlist.push(item.cast::<VpIncludeTitleViolationPy>()?.borrow().inner.clone());
     }
     Ok(Self {
       inner: md_curation::content_processor::include::fixer::VpIncludeTitleAuditReport {
@@ -1772,8 +1774,8 @@ impl VpIncludeTitleAuditReportPy {
     })
   }
   #[getter]
-  fn violations(&self, py: Python<'_>) -> PyResult<PyObject> {
-    let objs: Vec<PyObject> = self.inner.violations.iter().map(|v| VpIncludeTitleViolationPy::from_core(v.clone()).into_pyobject(py).map(|o| o.to_object(py))).collect::<PyResult<Vec<PyObject>>>()?;
+  fn violations(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let objs: Vec<Py<PyAny>> = self.inner.violations.iter().map(|v| VpIncludeTitleViolationPy::from_core(v.clone()).into_pyobject(py).map(|o| o.into_py_any(py).expect("into_py_any"))).collect::<PyResult<Vec<Py<PyAny>>>>()?;
     py_tuple_from_objs(py, objs)
   }
   #[getter]
@@ -1865,7 +1867,7 @@ impl IncludeTitleFixReportPy {
   ) -> PyResult<Self> {
     let mut clist = Vec::new();
     for item in &changes {
-      clist.push(item.downcast::<IncludeTitleChangePy>()?.borrow().inner.clone());
+      clist.push(item.cast::<IncludeTitleChangePy>()?.borrow().inner.clone());
     }
     Ok(Self {
       inner: md_curation::content_processor::include::fixer::IncludeTitleFixReport {
@@ -1877,18 +1879,18 @@ impl IncludeTitleFixReportPy {
     })
   }
   #[getter]
-  fn changed_files(&self, py: Python<'_>) -> PyResult<PyObject> {
-    let objs: Vec<PyObject> = self.inner.changed_files.iter().map(|s| s.to_object(py)).collect();
+  fn changed_files(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let objs: Vec<Py<PyAny>> = self.inner.changed_files.iter().map(|s| s.into_py_any(py).expect("into_py_any")).collect();
     py_tuple_from_objs(py, objs)
   }
   #[getter]
-  fn changes(&self, py: Python<'_>) -> PyResult<PyObject> {
-    let objs: Vec<PyObject> = self.inner.changes.iter().map(|c| IncludeTitleChangePy::from_core(c.clone()).into_pyobject(py).map(|o| o.to_object(py))).collect::<PyResult<Vec<PyObject>>>()?;
+  fn changes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let objs: Vec<Py<PyAny>> = self.inner.changes.iter().map(|c| IncludeTitleChangePy::from_core(c.clone()).into_pyobject(py).map(|o| o.into_py_any(py).expect("into_py_any"))).collect::<PyResult<Vec<Py<PyAny>>>>()?;
     py_tuple_from_objs(py, objs)
   }
   #[getter]
-  fn propagated_files(&self, py: Python<'_>) -> PyResult<PyObject> {
-    let objs: Vec<PyObject> = self.inner.propagated_files.iter().map(|s| s.to_object(py)).collect();
+  fn propagated_files(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let objs: Vec<Py<PyAny>> = self.inner.propagated_files.iter().map(|s| s.into_py_any(py).expect("into_py_any")).collect();
     py_tuple_from_objs(py, objs)
   }
   #[getter]
@@ -2044,11 +2046,11 @@ impl IncludeHeadingFixReportPy {
   ) -> PyResult<Self> {
     let mut clist = Vec::new();
     for item in &changes {
-      clist.push(item.downcast::<IncludeHeadingChangePy>()?.borrow().inner.clone());
+      clist.push(item.cast::<IncludeHeadingChangePy>()?.borrow().inner.clone());
     }
     let mut ilist = Vec::new();
     for item in &issues {
-      ilist.push(item.downcast::<IncludeHeadingIssuePy>()?.borrow().inner.clone());
+      ilist.push(item.cast::<IncludeHeadingIssuePy>()?.borrow().inner.clone());
     }
     Ok(Self {
       inner: md_curation::content_processor::include::heading_fixer::IncludeHeadingFixReport {
@@ -2063,23 +2065,23 @@ impl IncludeHeadingFixReportPy {
   #[getter]
   fn scanned_files(&self) -> usize { self.inner.scanned_files }
   #[getter]
-  fn changed_files(&self, py: Python<'_>) -> PyResult<PyObject> {
-    let objs: Vec<PyObject> = self.inner.changed_files.iter().map(|s| s.to_object(py)).collect();
+  fn changed_files(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let objs: Vec<Py<PyAny>> = self.inner.changed_files.iter().map(|s| s.into_py_any(py).expect("into_py_any")).collect();
     py_tuple_from_objs(py, objs)
   }
   #[getter]
-  fn changes(&self, py: Python<'_>) -> PyResult<PyObject> {
-    let objs: Vec<PyObject> = self.inner.changes.iter().map(|c| IncludeHeadingChangePy::from_core(c.clone()).into_pyobject(py).map(|o| o.to_object(py))).collect::<PyResult<Vec<PyObject>>>()?;
+  fn changes(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let objs: Vec<Py<PyAny>> = self.inner.changes.iter().map(|c| IncludeHeadingChangePy::from_core(c.clone()).into_pyobject(py).map(|o| o.into_py_any(py).expect("into_py_any"))).collect::<PyResult<Vec<Py<PyAny>>>>()?;
     py_tuple_from_objs(py, objs)
   }
   #[getter]
-  fn propagated_files(&self, py: Python<'_>) -> PyResult<PyObject> {
-    let objs: Vec<PyObject> = self.inner.propagated_files.iter().map(|s| s.to_object(py)).collect();
+  fn propagated_files(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let objs: Vec<Py<PyAny>> = self.inner.propagated_files.iter().map(|s| s.into_py_any(py).expect("into_py_any")).collect();
     py_tuple_from_objs(py, objs)
   }
   #[getter]
-  fn issues(&self, py: Python<'_>) -> PyResult<PyObject> {
-    let objs: Vec<PyObject> = self.inner.issues.iter().map(|i| IncludeHeadingIssuePy::from_core(i.clone()).into_pyobject(py).map(|o| o.to_object(py))).collect::<PyResult<Vec<PyObject>>>()?;
+  fn issues(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+    let objs: Vec<Py<PyAny>> = self.inner.issues.iter().map(|i| IncludeHeadingIssuePy::from_core(i.clone()).into_pyobject(py).map(|o| o.into_py_any(py).expect("into_py_any"))).collect::<PyResult<Vec<Py<PyAny>>>>()?;
     py_tuple_from_objs(py, objs)
   }
   fn __eq__(&self, other: &Bound<'_, PyAny>) -> bool {
@@ -2251,12 +2253,12 @@ fn get_init_content_lines(lines_in: Vec<String>) -> Vec<String> {
 
 #[pyfunction]
 fn drop_sections(md_file: &Bound<'_, PyAny>, title_condition: &Bound<'_, PyAny>) -> PyResult<Option<String>> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut inner = mf.borrow().inner.clone();
   let (_, content) = conv(inner.read())?;
   let cond = |title: Option<&str>| -> bool {
-    Python::with_gil(|py| {
-      let arg: Option<PyObject> = title.map(|t| t.to_object(py));
+    Python::attach(|py| {
+      let arg: Option<Py<PyAny>> = title.map(|t| t.into_py_any(py).expect("into_py_any"));
       title_condition
         .call1((arg,))
         .and_then(|r| r.extract::<bool>())
@@ -2282,10 +2284,10 @@ fn add_init_words_to_section_titles(
   py: Python<'_>,
   md_file: &Bound<'_, PyAny>,
   num_words: usize,
-  title_post_processor: Option<PyObject>,
+  title_post_processor: Option<Py<PyAny>>,
   dry_run: bool,
 ) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut inner = mf.borrow().inner.clone();
   let lines: Vec<String> = {
     let (_, content) = conv(inner.read())?;
@@ -2361,7 +2363,7 @@ fn autonumber(
   overwrite_numbers: bool,
   dry_run: bool,
 ) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut inner = mf.borrow().inner.clone();
   let (_, content) = conv(inner.read())?;
   let lines: Vec<String> = content.lines().map(|s| s.to_string()).collect();
@@ -2385,7 +2387,7 @@ fn create_sections_from_terminal_digits(
   section_mark: &str,
   dry_run: bool,
 ) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut inner = mf.borrow().inner.clone();
   let (_, content) = conv(inner.read())?;
   let new_content =
@@ -2399,7 +2401,7 @@ fn create_sections_from_terminal_digits(
 
 #[pyfunction]
 fn section_hash_by_index(section: &Bound<'_, PyAny>) -> PyResult<i64> {
-  let sec = section.downcast::<Section>()?;
+  let sec = section.cast::<Section>()?;
   let title = sec.borrow().inner.title.clone().unwrap_or_default();
   Ok(md_curation::content_processor::section_helper::section_hash_by_index(&title))
 }
@@ -2411,14 +2413,14 @@ fn merge_sections(
   md_file: &Bound<'_, PyAny>,
   md_files: &Bound<'_, PyAny>,
   out_path: Option<String>,
-  section_hasher: Option<PyObject>,
+  section_hasher: Option<Py<PyAny>>,
   prepend: bool,
   dry_run: bool,
 ) -> PyResult<()> {
-  let main_mf = md_file.downcast::<MdFile>()?;
+  let main_mf = md_file.cast::<MdFile>()?;
   let main_inner = main_mf.borrow().inner.clone();
   // Resolve md_files: callable -> call with main file path; list of str/MdFile.
-  let resolved: PyObject = if md_files.is_callable() {
+  let resolved: Py<PyAny> = if md_files.is_callable() {
     md_files.call1((main_inner.file_path.clone(),))?.unbind()
   } else {
     md_files.clone().unbind()
@@ -2430,7 +2432,7 @@ fn merge_sections(
   }
   let mut other_inners: Vec<md_curation::file::MdFile> = Vec::new();
   for item in &items {
-    if let Ok(mf) = item.downcast::<MdFile>() {
+    if let Ok(mf) = item.cast::<MdFile>() {
       other_inners.push(mf.borrow().inner.clone());
     } else if let Ok(s) = item.extract::<String>() {
       other_inners.push(md_curation::file::MdFile::new(s, None));
@@ -2439,7 +2441,7 @@ fn merge_sections(
     }
   }
   let hasher = |section: &md_curation::content_processor::section_helper::Section| -> String {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       if let Some(h) = &section_hasher {
         let py_sec = Section { inner: section.clone() }.into_pyobject(py).expect("section py");
         h.call1(py, (py_sec,))
@@ -2583,10 +2585,10 @@ fn fix_headers(content: &str, h1_level: &Bound<'_, PyAny>) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn parse_outline_blocks(text: &str) -> PyResult<Vec<PyObject>> {
+fn parse_outline_blocks(text: &str) -> PyResult<Vec<Py<PyAny>>> {
   let py_items = md_curation::content_processor::section_helper::parse_outline_blocks(text);
   let mut out = Vec::new();
-  Python::with_gil(|py| {
+  Python::attach(|py| {
     for item in &py_items {
       let d = PyDict::new(py);
       d.set_item("block_idx", item.block_idx)?;
@@ -2594,7 +2596,7 @@ fn parse_outline_blocks(text: &str) -> PyResult<Vec<PyObject>> {
       d.set_item("is_heading", item.is_heading)?;
       d.set_item("level", item.level)?;
       d.set_item("text", &item.text)?;
-      out.push(d.to_object(py));
+      out.push(d.into_py_any(py).expect("into_py_any"));
     }
     Ok::<(), PyErr>(())
   })?;
@@ -2871,7 +2873,7 @@ fn replace_detail_blocks(
   require_summary: bool,
 ) -> PyResult<String> {
   let replacer_fn = |block: &md_curation::content_processor::details::common::DetailBlock| -> String {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       let py_block = DetailBlock::from_core(block).into_pyobject(py).expect("block py");
       replacer
         .call1((py_block,))
@@ -2917,7 +2919,7 @@ fn transform_outside_spans(
   skip_js_includes: bool,
 ) -> PyResult<String> {
   let f = |text: &str| -> String {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       gap_transformer
         .call1((text,))
         .and_then(|r| r.extract::<String>())
@@ -2937,8 +2939,8 @@ fn transform_outside_spans(
 fn transform_top_level_details(
   py: Python<'_>,
   content: &str,
-  body_transformer: Option<PyObject>,
-  title_transformer: Option<PyObject>,
+  body_transformer: Option<Py<PyAny>>,
+  title_transformer: Option<Py<PyAny>>,
   title_pattern: Option<&str>,
   skip_js_includes: bool,
   recursive: bool,
@@ -2946,7 +2948,7 @@ fn transform_top_level_details(
   let body_fn: Option<Box<dyn Fn(&str) -> String>> = body_transformer.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |text: &str| -> String {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (text,))
           .and_then(|r| r.extract::<String>(py))
           .unwrap_or_else(|_| text.to_string())
@@ -2956,7 +2958,7 @@ fn transform_top_level_details(
   let title_fn: Option<Box<dyn Fn(&str) -> String>> = title_transformer.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |text: &str| -> String {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (text,))
           .and_then(|r| r.extract::<String>(py))
           .unwrap_or_else(|_| text.to_string())
@@ -3034,7 +3036,7 @@ fn get_detail_int_map(
   title_id_pattern: &str,
   use_ordinal: bool,
   skip_js_includes: bool,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
   let map = conv(md_curation::content_processor::details::common::get_detail_int_map(
     content,
     title_id_pattern,
@@ -3047,7 +3049,7 @@ fn get_detail_int_map(
   for k in keys {
     dict.set_item(k, DetailTitleCapture { inner: map[&k].clone() })?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -3061,7 +3063,7 @@ fn is_js_include_open_tag(open_tag: &str) -> bool {
 #[pyo3(signature = (content, transformer))]
 fn transform_footnote_marks(py: Python<'_>, content: &str, transformer: &Bound<'_, PyAny>) -> String {
   let f = |id: &str| -> String {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       transformer
         .call1((id,))
         .and_then(|r| r.extract::<String>())
@@ -3091,7 +3093,7 @@ fn insert_definitions_near_use(
 ) -> PyResult<String> {
   let mut defs: Vec<md_curation::content_processor::footnote::helper::DefinitionMatch> = Vec::new();
   for item in &definitions {
-    let dm = item.downcast::<DefinitionMatchPy>()?;
+    let dm = item.cast::<DefinitionMatchPy>()?;
     defs.push(dm.borrow().inner.clone());
   }
   conv(md_curation::content_processor::footnote::helper::insert_definitions_near_use(content, &defs))
@@ -3199,8 +3201,8 @@ fn add_for_links(content: &str, prefix: &str) -> PyResult<String> {
 }
 
 #[pyfunction]
-fn order_metadata(metadata: &Bound<'_, PyDict>) -> PyResult<PyObject> {
-  Python::with_gil(|py| {
+fn order_metadata(metadata: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
+  Python::attach(|py| {
     let meta = py_dict_to_metadata(metadata)?;
     let ordered = md_curation::file::order_metadata(&meta);
     metadata_to_py_dict(py, &ordered)
@@ -3218,7 +3220,7 @@ fn parse_frontmatter_and_body(
   py: Python<'_>,
   raw_text: &str,
   frontmatter_type: Option<Bound<'_, PyAny>>,
-) -> PyResult<(PyObject, String)> {
+) -> PyResult<(Py<PyAny>, String)> {
   let fm = fm_from_py(frontmatter_type.as_ref())?;
   let (metadata, body) = conv(md_curation::file::parse_frontmatter_and_body(raw_text, fm))?;
   Ok((metadata_to_py_dict(py, &metadata)?, body))
@@ -3228,7 +3230,7 @@ fn parse_frontmatter_and_body(
 #[pyo3(signature = (content, transformer))]
 fn transform_definitions(py: Python<'_>, content: &str, transformer: &Bound<'_, PyAny>) -> PyResult<String> {
   let f = |dm: &md_curation::content_processor::footnote::helper::DefinitionMatch| -> String {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       let py_dm = DefinitionMatchPy { inner: dm.clone() }.into_pyobject(py).expect("dm py");
       transformer
         .call1((py_dm,))
@@ -3243,7 +3245,7 @@ fn transform_definitions(py: Python<'_>, content: &str, transformer: &Bound<'_, 
 // ---------- details.maker bindings ----------
 
 fn md_files_from_arg(py: Python<'_>, arg: &Bound<'_, PyAny>) -> PyResult<Vec<md_curation::file::MdFile>> {
-  if let Ok(mf) = arg.downcast::<MdFile>() {
+  if let Ok(mf) = arg.cast::<MdFile>() {
     return Ok(vec![mf.borrow().inner.clone()]);
   }
   if let Ok(s) = arg.extract::<String>() {
@@ -3251,10 +3253,10 @@ fn md_files_from_arg(py: Python<'_>, arg: &Bound<'_, PyAny>) -> PyResult<Vec<md_
     let _ = py;
     return Ok(files);
   }
-  if let Ok(list) = arg.downcast::<PyList>() {
+  if let Ok(list) = arg.cast::<PyList>() {
     let mut out = Vec::new();
     for item in list.iter() {
-      if let Ok(mf) = item.downcast::<MdFile>() {
+      if let Ok(mf) = item.cast::<MdFile>() {
         out.push(mf.borrow().inner.clone());
       } else if let Ok(s) = item.extract::<String>() {
         out.push(md_curation::file::MdFile::new(s, None));
@@ -3286,7 +3288,7 @@ fn interleave_from_file(
     if source_file.is_callable() {
       let callable = source_file.clone().unbind();
       md_curation::content_processor::details::maker::SourceSpec::Callable(Box::new(move |path: &str| {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
           callable
             .call1(py, (path,))
             .and_then(|r| {
@@ -3358,7 +3360,7 @@ fn paragraphs_to_details(
   content: &str,
   paragraph_predicate: &Bound<'_, PyAny>,
   title: &str,
-  heading_predicate: Option<PyObject>,
+  heading_predicate: Option<Py<PyAny>>,
   include_preceding_heading: bool,
   exclude_blockquotes: bool,
   skip_existing_details: bool,
@@ -3367,7 +3369,7 @@ fn paragraphs_to_details(
   attributes_str: Option<&str>,
 ) -> PyResult<String> {
   let pred = |text: &str| -> bool {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       paragraph_predicate
         .call1((text,))
         .and_then(|r| r.extract::<bool>())
@@ -3377,7 +3379,7 @@ fn paragraphs_to_details(
   let heading_pred_box: Option<Box<dyn Fn(&str) -> bool>> = heading_predicate.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |text: &str| -> bool {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (text,))
           .and_then(|r| r.extract::<bool>(py))
           .unwrap_or(false)
@@ -3415,14 +3417,14 @@ fn shlokas_to_details(content: &str, pattern: Option<&str>, title_base: &str) ->
 fn shlokas_to_muula_viprastuti_details(
   py: Python<'_>,
   content: &str,
-  shloka_processor: Option<PyObject>,
+  shloka_processor: Option<Py<PyAny>>,
   pattern: Option<&str>,
   id_position: i64,
 ) -> PyResult<String> {
   let processor_box: Option<Box<dyn Fn(&str) -> String>> = shloka_processor.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |text: &str| -> String {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (text,))
           .and_then(|r| r.extract::<String>(py))
           .unwrap_or_else(|_| text.to_string())
@@ -3467,12 +3469,12 @@ fn generic_sanskrit_vipra_mula(
   split_sentences: bool,
   to_us_accents: bool,
   unaccented_vishvaasa_title: Option<&str>,
-  vishvaasa_preprocessor: Option<PyObject>,
+  vishvaasa_preprocessor: Option<Py<PyAny>>,
 ) -> PyResult<String> {
   let pre_box: Option<Box<dyn Fn(&str) -> String>> = vishvaasa_preprocessor.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |text: &str| -> String {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (text,))
           .and_then(|r| r.extract::<String>(py))
           .unwrap_or_else(|_| text.to_string())
@@ -3539,10 +3541,10 @@ fn interleave_paired_mula_commentary(
   source_mUla_title: &str,
   source_commentary_title: &str,
   target_mUla_title: &str,
-  mUla_clean_fn: Option<PyObject>,
-  commentary_clean_fn: Option<PyObject>,
-  pair_transform_fn: Option<PyObject>,
-  mUla_same_fn: Option<PyObject>,
+  mUla_clean_fn: Option<Py<PyAny>>,
+  commentary_clean_fn: Option<Py<PyAny>>,
+  pair_transform_fn: Option<Py<PyAny>>,
+  mUla_same_fn: Option<Py<PyAny>>,
   insert_into_empty_headings: bool,
   commentary_attributes_str: Option<&str>,
 ) -> PyResult<(String, String)> {
@@ -3570,21 +3572,21 @@ type SameFnBox = Box<dyn Fn(&str, &str) -> bool>;
 
 fn make_clean_fns(
   py: Python<'_>,
-  mula_clean_fn: &Option<PyObject>,
-  commentary_clean_fn: &Option<PyObject>,
-  pair_transform_fn: &Option<PyObject>,
-  mula_same_fn: &Option<PyObject>,
+  mula_clean_fn: &Option<Py<PyAny>>,
+  commentary_clean_fn: &Option<Py<PyAny>>,
+  pair_transform_fn: &Option<Py<PyAny>>,
+  mula_same_fn: &Option<Py<PyAny>>,
 ) -> (
   Option<CleanFnBox>,
   Option<CleanFnBox>,
   Option<PairFnBox>,
   Option<SameFnBox>,
 ) {
-  let wrap_str = |o: &Option<PyObject>| -> Option<CleanFnBox> {
+  let wrap_str = |o: &Option<Py<PyAny>>| -> Option<CleanFnBox> {
     o.as_ref().map(|o| {
       let o = o.clone_ref(py);
       Box::new(move |text: &str| -> String {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
           o.call1(py, (text,))
             .and_then(|r| r.extract::<String>(py))
             .unwrap_or_else(|_| text.to_string())
@@ -3595,7 +3597,7 @@ fn make_clean_fns(
   let pair_tf: Option<PairFnBox> = pair_transform_fn.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |m: &str, c: Option<&str>| -> (String, Option<String>) {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         let result = o.call1(py, (m, c));
         match result {
           Ok(r) => {
@@ -3610,7 +3612,7 @@ fn make_clean_fns(
   let same_fn: Option<SameFnBox> = mula_same_fn.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |a: &str, b: &str| -> bool {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (a, b))
           .and_then(|r| r.extract::<bool>(py))
           .unwrap_or(false)
@@ -3632,17 +3634,17 @@ fn interleave_paired_mula_commentary_file(
   source_mUla_title: &str,
   source_commentary_title: &str,
   target_mUla_title: &str,
-  mUla_clean_fn: Option<PyObject>,
-  commentary_clean_fn: Option<PyObject>,
-  pair_transform_fn: Option<PyObject>,
-  mUla_same_fn: Option<PyObject>,
+  mUla_clean_fn: Option<Py<PyAny>>,
+  commentary_clean_fn: Option<Py<PyAny>>,
+  pair_transform_fn: Option<Py<PyAny>>,
+  mUla_same_fn: Option<Py<PyAny>>,
   insert_into_empty_headings: bool,
   commentary_attributes_str: Option<&str>,
   remove_from_source: bool,
   delete_empty_source: bool,
   dry_run: bool,
 ) -> PyResult<Option<(String, String)>> {
-  let mut target_inner = if let Ok(mf) = target_md_file.downcast::<MdFile>() {
+  let mut target_inner = if let Ok(mf) = target_md_file.cast::<MdFile>() {
     mf.borrow().inner.clone()
   } else {
     md_curation::file::MdFile::new(path_to_string(target_md_file), None)
@@ -3690,7 +3692,7 @@ fn inserter_from_py(obj: &Option<Bound<'_, PyAny>>, default: md_curation::conten
   if obj.is_none() {
     return Ok(default);
   }
-  Python::with_gil(|py| {
+  Python::attach(|py| {
     let page_element = py.import("bs4.element")?.getattr("PageElement")?;
     let after = page_element.getattr("insert_after")?;
     let before = page_element.getattr("insert_before")?;
@@ -3709,8 +3711,8 @@ fn inserter_from_py(obj: &Option<Bound<'_, PyAny>>, default: md_curation::conten
 fn transform_details_with_soup(
   py: Python<'_>,
   content: &str,
-  content_str_transformer: Option<PyObject>,
-  title_transformer: Option<PyObject>,
+  content_str_transformer: Option<Py<PyAny>>,
+  title_transformer: Option<Py<PyAny>>,
   title_pattern: Option<&str>,
   start_string: Option<&str>,
   details_css: &str,
@@ -3719,11 +3721,11 @@ fn transform_details_with_soup(
 ) -> PyResult<String> {
   use md_curation::content_processor::details::transformer::DetailsCss;
   let css = DetailsCss::parse(details_css).map_err(|e| PyValueError::new_err(e.to_string()))?;
-  let args_clone: Vec<PyObject> = args.iter().map(|a| a.unbind()).collect();
+  let args_clone: Vec<Py<PyAny>> = args.iter().map(|a| a.unbind()).collect();
   let kwargs_clone: Option<pyo3::Py<PyDict>> = kwargs.map(|k| k.clone().unbind());
-  let call_with_text = |obj: &PyObject, text: &str| -> String {
-    Python::with_gil(|py| {
-      let mut call_args: Vec<PyObject> = vec![text.to_object(py)];
+  let call_with_text = |obj: &Py<PyAny>, text: &str| -> String {
+    Python::attach(|py| {
+      let mut call_args: Vec<Py<PyAny>> = vec![text.into_py_any(py).expect("into_py_any")];
       call_args.extend(args_clone.iter().map(|a| a.clone_ref(py)));
       let args_tuple = PyTuple::new(py, call_args).expect("args tuple");
       let kw_bound: Option<Bound<'_, PyDict>> = kwargs_clone.as_ref().map(|k| k.bind(py).clone());
@@ -3775,12 +3777,12 @@ fn dedetailsify(
   py: Python<'_>,
   content: &str,
   title_pattern: Option<&str>,
-  title_maker: Option<PyObject>,
+  title_maker: Option<Py<PyAny>>,
 ) -> PyResult<String> {
   let maker_box: Option<Box<dyn Fn(&str) -> String>> = title_maker.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |t: &str| -> String {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (t,))
           .and_then(|r| r.extract::<String>(py))
           .unwrap_or_else(|_| format!("**{t}**—\n"))
@@ -3817,7 +3819,7 @@ fn insert_duplicate_adjascent(
   old_title_pattern: &str,
   new_title: &str,
   inserter: Option<Bound<'_, PyAny>>,
-  content_transformer: Option<PyObject>,
+  content_transformer: Option<Py<PyAny>>,
 ) -> PyResult<String> {
   use md_curation::content_processor::details::transformer::Inserter;
   let ins = inserter_from_py(&inserter, Inserter::Before)?;
@@ -3825,7 +3827,7 @@ fn insert_duplicate_adjascent(
   let ct_box: Option<Box<dyn Fn(&str) -> String>> = content_transformer.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |text: &str| -> String {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (text,))
           .and_then(|r| r.extract::<String>(py))
           .unwrap_or_else(|_| text.to_string())
@@ -3846,7 +3848,7 @@ fn insert_duplicate_adjascent(
 #[pyo3(signature = (content, metadata=None, title=None, new_element=None, inserter=None))]
 fn insert_adjascent_element(
   content: &str,
-  metadata: Option<PyObject>,
+  metadata: Option<Py<PyAny>>,
   title: Option<&str>,
   new_element: Option<Bound<'_, PyAny>>,
   inserter: Option<Bound<'_, PyAny>>,
@@ -3856,7 +3858,7 @@ fn insert_adjascent_element(
   let Some(new_element) = new_element else {
     return Err(PyTypeError::new_err("new_element is required"));
   };
-  let element = if let Ok(d) = new_element.downcast::<Detail>() {
+  let element = if let Ok(d) = new_element.cast::<Detail>() {
     AdjacentElement::Detail(d.borrow().inner.clone())
   } else {
     AdjacentElement::Html(path_to_string(&new_element))
@@ -3881,7 +3883,7 @@ fn rearrange_details(
   content: &str,
   titles: Vec<String>,
   if_adjacent: bool,
-  metadata: Option<PyObject>,
+  metadata: Option<Py<PyAny>>,
 ) -> PyResult<String> {
   let _ = metadata;
   conv(md_curation::content_processor::details::transformer::rearrange_details(content, &titles, if_adjacent))
@@ -3939,7 +3941,7 @@ fn set_id_from_neighbor(
   target_title_pattern: &str,
   ref_title_pattern: &str,
   seek_before: bool,
-  metadata: Option<PyObject>,
+  metadata: Option<Py<PyAny>>,
 ) -> PyResult<String> {
   let _ = metadata;
   conv(md_curation::content_processor::details::transformer::set_id_from_neighbor(
@@ -3964,20 +3966,20 @@ fn autonumber_details(content: &str, title_filter: &str, number_pattern: Option<
 
 // ---------- footnote.cleaner bindings ----------
 
-fn block_info_to_py(py: Python<'_>, b: &md_curation::content_processor::footnote::cleaner::BlockInfo) -> PyResult<PyObject> {
+fn block_info_to_py(py: Python<'_>, b: &md_curation::content_processor::footnote::cleaner::BlockInfo) -> PyResult<Py<PyAny>> {
   let d = PyDict::new(py);
   d.set_item("open", b.open)?;
   d.set_item("inner", b.inner)?;
   d.set_item("close", b.close)?;
   d.set_item("close_end", b.close_end)?;
   d.set_item("summary", &b.summary)?;
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
 fn blocks_from_py(blocks: &[Bound<'_, PyAny>]) -> PyResult<Vec<md_curation::content_processor::footnote::cleaner::BlockInfo>> {
   let mut out = Vec::new();
   for item in blocks {
-    let d = item.downcast::<PyDict>()?;
+    let d = item.cast::<PyDict>()?;
     let get_usize = |k: &str| -> PyResult<usize> {
       Ok(d.get_item(k)?.map(|v| v.extract::<usize>()).transpose()?.unwrap_or_default())
     };
@@ -3995,7 +3997,7 @@ fn blocks_from_py(blocks: &[Bound<'_, PyAny>]) -> PyResult<Vec<md_curation::cont
   Ok(out)
 }
 
-fn ref_info_to_py(py: Python<'_>, blocks: &[md_curation::content_processor::footnote::cleaner::BlockInfo], r: &md_curation::content_processor::footnote::cleaner::RefInfo) -> PyResult<PyObject> {
+fn ref_info_to_py(py: Python<'_>, blocks: &[md_curation::content_processor::footnote::cleaner::BlockInfo], r: &md_curation::content_processor::footnote::cleaner::RefInfo) -> PyResult<Py<PyAny>> {
   let d = PyDict::new(py);
   d.set_item("pos", r.pos)?;
   d.set_item("id", &r.id)?;
@@ -4010,10 +4012,10 @@ fn ref_info_to_py(py: Python<'_>, blocks: &[md_curation::content_processor::foot
       d.set_item("block", py.None())?;
     }
   }
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
-fn def_info_to_py(py: Python<'_>, blocks: &[md_curation::content_processor::footnote::cleaner::BlockInfo], d: &md_curation::content_processor::footnote::cleaner::DefInfo) -> PyResult<PyObject> {
+fn def_info_to_py(py: Python<'_>, blocks: &[md_curation::content_processor::footnote::cleaner::BlockInfo], d: &md_curation::content_processor::footnote::cleaner::DefInfo) -> PyResult<Py<PyAny>> {
   let dict = PyDict::new(py);
   dict.set_item("pos", d.pos)?;
   dict.set_item("end", d.end)?;
@@ -4028,13 +4030,13 @@ fn def_info_to_py(py: Python<'_>, blocks: &[md_curation::content_processor::foot
       dict.set_item("block", py.None())?;
     }
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 fn refs_from_py(refs: &[Bound<'_, PyAny>]) -> PyResult<Vec<md_curation::content_processor::footnote::cleaner::RefInfo>> {
   let mut out = Vec::new();
   for item in refs {
-    let d = item.downcast::<PyDict>()?;
+    let d = item.cast::<PyDict>()?;
     let get_s = |k: &str| -> String {
       d.get_item(k).ok().flatten().and_then(|v| v.extract::<String>().ok()).unwrap_or_default()
     };
@@ -4064,7 +4066,7 @@ fn refs_from_py(refs: &[Bound<'_, PyAny>]) -> PyResult<Vec<md_curation::content_
 fn defs_from_py(defs: &[Bound<'_, PyAny>]) -> PyResult<Vec<md_curation::content_processor::footnote::cleaner::DefInfo>> {
   let mut out = Vec::new();
   for item in defs {
-    let d = item.downcast::<PyDict>()?;
+    let d = item.cast::<PyDict>()?;
     let get_s = |k: &str| -> String {
       d.get_item(k).ok().flatten().and_then(|v| v.extract::<String>().ok()).unwrap_or_default()
     };
@@ -4083,7 +4085,7 @@ fn defs_from_py(defs: &[Bound<'_, PyAny>]) -> PyResult<Vec<md_curation::content_
   Ok(out)
 }
 
-fn clean_report_to_py(py: Python<'_>, r: &md_curation::content_processor::footnote::cleaner::CleanReport) -> PyResult<PyObject> {
+fn clean_report_to_py(py: Python<'_>, r: &md_curation::content_processor::footnote::cleaner::CleanReport) -> PyResult<Py<PyAny>> {
   let d = PyDict::new(py);
   d.set_item("placed", &r.placed)?;
   d.set_item("relocated", &r.relocated)?;
@@ -4092,7 +4094,7 @@ fn clean_report_to_py(py: Python<'_>, r: &md_curation::content_processor::footno
   d.set_item("unmatched_refs", &r.unmatched_refs)?;
   d.set_item("unmatched_defs", &r.unmatched_defs)?;
   d.set_item("notes", &r.notes)?;
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -4101,10 +4103,10 @@ fn cleaner_key_of(raw_id: &str) -> String {
 }
 
 #[pyfunction]
-fn cleaner_parse_details(text: &str) -> PyResult<Vec<PyObject>> {
+fn cleaner_parse_details(text: &str) -> PyResult<Vec<Py<PyAny>>> {
   let blocks = conv(md_curation::content_processor::footnote::cleaner::parse_details(text))?;
   let mut out = Vec::new();
-  Python::with_gil(|py| {
+  Python::attach(|py| {
     for b in &blocks {
       out.push(block_info_to_py(py, b)?);
     }
@@ -4120,12 +4122,12 @@ fn cleaner_line_depths(text: &str, blocks: Vec<Bound<'_, PyAny>>) -> PyResult<Ve
 }
 
 #[pyfunction]
-fn cleaner_innermost_block(blocks: Vec<Bound<'_, PyAny>>, pos: usize) -> PyResult<Option<PyObject>> {
+fn cleaner_innermost_block(blocks: Vec<Bound<'_, PyAny>>, pos: usize) -> PyResult<Option<Py<PyAny>>> {
   let blocks = blocks_from_py(&blocks)?;
   Ok(match md_curation::content_processor::footnote::cleaner::innermost_block(&blocks, pos) {
     Some(bi) => {
       let mut out = None;
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         out = Some(block_info_to_py(py, &blocks[bi])?);
         Ok::<(), PyErr>(())
       })?;
@@ -4149,7 +4151,7 @@ fn cleaner_collect_refs(
   blocks: Vec<Bound<'_, PyAny>>,
   depths: Vec<usize>,
   misc_summaries: Option<Vec<String>>,
-) -> PyResult<(Vec<PyObject>, Vec<PyObject>, Vec<PyObject>)> {
+) -> PyResult<(Vec<Py<PyAny>>, Vec<Py<PyAny>>, Vec<Py<PyAny>>)> {
   let blocks = blocks_from_py(&blocks)?;
   let misc_owned = misc_summaries.unwrap_or_else(|| vec!["Misc".to_string()]);
   let misc_refs: Vec<&str> = misc_owned.iter().map(|s| s.as_str()).collect();
@@ -4162,10 +4164,10 @@ fn cleaner_collect_refs(
 }
 
 #[pyfunction]
-fn cleaner_collect_bare_defs(text: &str, depths: Vec<usize>) -> PyResult<Vec<PyObject>> {
+fn cleaner_collect_bare_defs(text: &str, depths: Vec<usize>) -> PyResult<Vec<Py<PyAny>>> {
   let defs = md_curation::content_processor::footnote::cleaner::collect_bare_defs(text, &depths);
   let mut out = Vec::new();
-  Python::with_gil(|py| {
+  Python::attach(|py| {
     for d in &defs {
       out.push(def_info_to_py(py, &[], d)?);
     }
@@ -4175,11 +4177,11 @@ fn cleaner_collect_bare_defs(text: &str, depths: Vec<usize>) -> PyResult<Vec<PyO
 }
 
 #[pyfunction]
-fn cleaner_collect_gap_defs(text: &str, blocks: Vec<Bound<'_, PyAny>>, depths: Vec<usize>) -> PyResult<Vec<PyObject>> {
+fn cleaner_collect_gap_defs(text: &str, blocks: Vec<Bound<'_, PyAny>>, depths: Vec<usize>) -> PyResult<Vec<Py<PyAny>>> {
   let blocks = blocks_from_py(&blocks)?;
   let defs = md_curation::content_processor::footnote::cleaner::collect_gap_defs(text, &blocks, &depths);
   let mut out = Vec::new();
-  Python::with_gil(|py| {
+  Python::attach(|py| {
     for d in &defs {
       out.push(def_info_to_py(py, &blocks, d)?);
     }
@@ -4189,11 +4191,11 @@ fn cleaner_collect_gap_defs(text: &str, blocks: Vec<Bound<'_, PyAny>>, depths: V
 }
 
 #[pyfunction]
-fn cleaner_collect_inside_defs(text: &str, blocks: Vec<Bound<'_, PyAny>>, depths: Vec<usize>) -> PyResult<Vec<PyObject>> {
+fn cleaner_collect_inside_defs(text: &str, blocks: Vec<Bound<'_, PyAny>>, depths: Vec<usize>) -> PyResult<Vec<Py<PyAny>>> {
   let blocks = blocks_from_py(&blocks)?;
   let defs = md_curation::content_processor::footnote::cleaner::collect_inside_defs(text, &blocks, &depths);
   let mut out = Vec::new();
-  Python::with_gil(|py| {
+  Python::attach(|py| {
     for d in &defs {
       out.push(def_info_to_py(py, &blocks, d)?);
     }
@@ -4217,7 +4219,7 @@ fn match_dangling_footnotes_sequentially(
   misc_summaries: Option<Vec<String>>,
   allow_relocate: bool,
   skip_bare: Option<Vec<usize>>,
-) -> PyResult<(String, PyObject)> {
+) -> PyResult<(String, Py<PyAny>)> {
   let misc_owned = misc_summaries.unwrap_or_else(|| vec!["Misc".to_string()]);
   let misc_refs: Vec<&str> = misc_owned.iter().map(|s| s.as_str()).collect();
   let skip_owned = skip_bare.unwrap_or_default();
@@ -4231,7 +4233,7 @@ fn match_dangling_footnotes_sequentially(
 }
 
 #[pyfunction]
-fn match_dangling_star_footnotes(py: Python<'_>, content: &str) -> PyResult<(String, PyObject)> {
+fn match_dangling_star_footnotes(py: Python<'_>, content: &str) -> PyResult<(String, Py<PyAny>)> {
   let (new_content, report) =
     conv(md_curation::content_processor::footnote::cleaner::match_dangling_star_footnotes(content))?;
   Ok((new_content, clean_report_to_py(py, &report)?))
@@ -4244,7 +4246,7 @@ fn match_cross_file_footnotes(
   prev_content: &str,
   curr_content: &str,
   misc_summaries: Option<Vec<String>>,
-) -> PyResult<(String, String, PyObject)> {
+) -> PyResult<(String, String, Py<PyAny>)> {
   let misc_owned = misc_summaries.unwrap_or_else(|| vec!["Misc".to_string()]);
   let misc_refs: Vec<&str> = misc_owned.iter().map(|s| s.as_str()).collect();
   let (new_prev, new_curr, report) = conv(md_curation::content_processor::footnote::cleaner::match_cross_file_footnotes(
@@ -4262,7 +4264,7 @@ fn match_lone_footnotes_in_directory(
   dir_path: &str,
   write: bool,
   misc_summaries: Option<Vec<String>>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
   let misc_owned = misc_summaries.unwrap_or_else(|| vec!["Misc".to_string()]);
   let misc_refs: Vec<&str> = misc_owned.iter().map(|s| s.as_str()).collect();
   let reports = conv(md_curation::content_processor::footnote::cleaner::match_lone_footnotes_in_directory(
@@ -4274,7 +4276,7 @@ fn match_lone_footnotes_in_directory(
   for (name, report) in &reports {
     dict.set_item(name, clean_report_to_py(py, report)?)?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -4286,7 +4288,7 @@ fn cleaner_process_file(
   misc_summaries: Option<Vec<String>>,
   allow_relocate: bool,
   skip_bare: Option<Vec<usize>>,
-) -> PyResult<(bool, PyObject)> {
+) -> PyResult<(bool, Py<PyAny>)> {
   let misc_owned = misc_summaries.unwrap_or_else(|| vec!["Misc".to_string()]);
   let misc_refs: Vec<&str> = misc_owned.iter().map(|s| s.as_str()).collect();
   let skip_owned = skip_bare.unwrap_or_default();
@@ -4341,13 +4343,13 @@ fn fix_private_use_roman(content: &str) -> String {
 
 #[pyfunction]
 #[pyo3(signature = (content, pattern, use_ordinal=false))]
-fn get_quasi_section_int_map(py: Python<'_>, content: &str, pattern: &str, use_ordinal: bool) -> PyResult<PyObject> {
+fn get_quasi_section_int_map(py: Python<'_>, content: &str, pattern: &str, use_ordinal: bool) -> PyResult<Py<PyAny>> {
   let map = conv(md_curation::content_processor::get_quasi_section_int_map(content, pattern, use_ordinal))?;
   let dict = PyDict::new(py);
   for (k, v) in map {
     dict.set_item(k, QuasiMatchPy { inner: v })?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -4476,20 +4478,20 @@ fn to_py_mdfile(inner: md_curation::file::MdFile) -> MdFile {
 }
 
 fn md_files_clone_list(arg: &Bound<'_, PyAny>) -> PyResult<Vec<md_curation::file::MdFile>> {
-  let list = arg.downcast::<PyList>()?;
+  let list = arg.cast::<PyList>()?;
   let mut out = Vec::new();
   for item in list.iter() {
-    let mf = item.downcast::<MdFile>()?;
+    let mf = item.cast::<MdFile>()?;
     out.push(mf.borrow().inner.clone());
   }
   Ok(out)
 }
 
-fn path_filter_from_py(py: Python<'_>, filter: &Option<PyObject>) -> Option<Box<dyn Fn(&std::path::Path) -> bool>> {
+fn path_filter_from_py(py: Python<'_>, filter: &Option<Py<PyAny>>) -> Option<Box<dyn Fn(&std::path::Path) -> bool>> {
   filter.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |p: &std::path::Path| -> bool {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (p.to_string_lossy().into_owned(),))
           .and_then(|r| r.extract::<bool>(py))
           .unwrap_or(true)
@@ -4504,7 +4506,7 @@ fn lib_get_md_files_from_path(
   py: Python<'_>,
   dir_path: &str,
   file_pattern: &str,
-  file_name_filter: Option<PyObject>,
+  file_name_filter: Option<Py<PyAny>>,
 ) -> PyResult<Vec<MdFile>> {
   let filter = path_filter_from_py(py, &file_name_filter);
   conv(md_curation::library::get_md_files_from_path(
@@ -4526,15 +4528,15 @@ fn lib_get_audio_file_urls(md_files: &Bound<'_, PyAny>) -> PyResult<Vec<String>>
 fn lib_list_matching_files(
   py: Python<'_>,
   dir_path: &str,
-  content_condition: Option<PyObject>,
+  content_condition: Option<Py<PyAny>>,
   file_pattern: &str,
-  file_name_filter: Option<PyObject>,
+  file_name_filter: Option<Py<PyAny>>,
 ) -> PyResult<Vec<String>> {
   let filter = path_filter_from_py(py, &file_name_filter);
   let cond_box: Option<Box<dyn Fn(&str) -> bool>> = content_condition.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |text: &str| -> bool {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (text,))
           .and_then(|r| r.extract::<bool>(py))
           .unwrap_or(false)
@@ -4639,7 +4641,7 @@ fn meta_set_filename_from_title(
   maybe_use_dravidian_variant: &str,
   overwrite: bool,
 ) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::metadata_helper::set_filename_from_title(
     &mut guard.inner,
@@ -4655,7 +4657,7 @@ fn meta_set_filename_from_title(
 
 #[pyfunction]
 fn meta_move_file(md_file: &Bound<'_, PyAny>, new_file_name: &str, dry_run: bool) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let guard = mf.borrow();
   conv(md_curation::library::metadata_helper::move_file(&guard.inner, new_file_name, dry_run))
 }
@@ -4663,7 +4665,7 @@ fn meta_move_file(md_file: &Bound<'_, PyAny>, new_file_name: &str, dry_run: bool
 #[pyfunction]
 #[pyo3(signature = (md_file, max_length=50, dry_run=false))]
 fn meta_truncate_file_name(md_file: &Bound<'_, PyAny>, max_length: usize, dry_run: bool) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::metadata_helper::truncate_file_name(&mut guard.inner, max_length, dry_run))
 }
@@ -4696,7 +4698,7 @@ fn meta_set_title_from_filename(
   dry_run: bool,
   maybe_use_dravidian_variant: Option<&str>,
 ) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::metadata_helper::set_title_from_filename(
     &mut guard.inner,
@@ -4715,7 +4717,7 @@ fn meta_set_index_from_filename(
   overwrite: bool,
   dry_run: bool,
 ) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::metadata_helper::set_index_from_filename(
     &mut guard.inner,
@@ -4728,14 +4730,14 @@ fn meta_set_index_from_filename(
 #[pyfunction]
 #[pyo3(signature = (md_file, dest_script="devanagari", dry_run=false))]
 fn meta_prepend_file_index_to_title(md_file: &Bound<'_, PyAny>, dest_script: &str, dry_run: bool) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::metadata_helper::prepend_file_index_to_title(&mut guard.inner, dest_script, dry_run))
 }
 
 #[pyfunction]
 fn meta_strip_index_from_title(md_file: &Bound<'_, PyAny>, dry_run: bool) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::metadata_helper::strip_index_from_title(&mut guard.inner, dry_run))
 }
@@ -4751,7 +4753,7 @@ fn meta_add_init_words_to_title(
   replace_non_index_text: bool,
   dry_run: bool,
 ) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::metadata_helper::add_init_words_to_title(
     &mut guard.inner,
@@ -4766,7 +4768,7 @@ fn meta_add_init_words_to_title(
 #[pyfunction]
 #[pyo3(signature = (md_file, dest_script="devanagari", dry_run=false))]
 fn meta_transliterate_title(md_file: &Bound<'_, PyAny>, dest_script: &str, dry_run: bool) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::metadata_helper::transliterate_title(&mut guard.inner, dest_script, dry_run))
 }
@@ -4776,7 +4778,7 @@ fn meta_transliterate_title(md_file: &Bound<'_, PyAny>, dest_script: &str, dry_r
 fn meta_remove_post_numeric_title_text(
   py: Python<'_>,
   md_file: &Bound<'_, PyAny>,
-  removal_allower: Option<PyObject>,
+  removal_allower: Option<Py<PyAny>>,
   rename: bool,
   set_in_content: bool,
   dry_run: bool,
@@ -4784,7 +4786,7 @@ fn meta_remove_post_numeric_title_text(
   let allower_box: Option<Box<dyn Fn(&str) -> bool>> = removal_allower.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |text: &str| -> bool {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (text,))
           .and_then(|r| r.extract::<bool>(py))
           .unwrap_or(true)
@@ -4793,7 +4795,7 @@ fn meta_remove_post_numeric_title_text(
   });
   let always_true = |_: &str| true;
   let allower: &dyn Fn(&str) -> bool = allower_box.as_deref().unwrap_or(&always_true);
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::metadata_helper::remove_post_numeric_title_text(
     &mut guard.inner,
@@ -4813,7 +4815,7 @@ fn meta_remove_adhyaaya_word_from_title(
   set_in_content: bool,
   dry_run: bool,
 ) -> PyResult<()> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::metadata_helper::remove_adhyaaya_word_from_title(
     &mut guard.inner,
@@ -4836,7 +4838,7 @@ fn meta_set_title_from_content(
 ) -> PyResult<()> {
   let _ = log_level;
   let extractor = |content: &str| -> Option<String> {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       let r = title_extractor.call1((content,)).ok()?;
       if r.is_none() {
         None
@@ -4845,7 +4847,7 @@ fn meta_set_title_from_content(
       }
     })
   };
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::metadata_helper::set_title_from_content(
     &mut guard.inner,
@@ -4865,7 +4867,7 @@ fn meta_fix_field_values_with(
 ) -> PyResult<()> {
   let mut files = md_files_clone_list(md_files)?;
   let resolver_fn = |mf: &md_curation::file::MdFile| -> md_curation::Result<Option<serde_json::Value>> {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       let py_mf = to_py_mdfile(mf.clone()).into_pyobject(py).map_err(|e| md_curation::error::MdError::msg(e.to_string()))?;
       let result = resolver
         .call1((py_mf,))
@@ -4873,8 +4875,8 @@ fn meta_fix_field_values_with(
       if result.is_none() {
         Ok(None)
       } else {
-        let v: PyObject = result.unbind();
-        let json_str = Python::with_gil(|py| {
+        let v: Py<PyAny> = result.unbind();
+        let json_str = Python::attach(|py| {
           py.import("json")?.getattr("dumps")?.call1((v.bind(py),))?.extract::<String>()
         })
         .map_err(|e| md_curation::error::MdError::msg(e.to_string()))?;
@@ -4915,13 +4917,13 @@ fn meta_copy_metadata_and_filename(
   dest_dir: &str,
   ref_dir: &str,
   insert_missing_ref_files: bool,
-  sub_path_id_maker: Option<PyObject>,
+  sub_path_id_maker: Option<Py<PyAny>>,
   dry_run: bool,
 ) -> PyResult<()> {
   let maker_box: Option<Box<dyn Fn(&str) -> Option<String>>> = sub_path_id_maker.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |p: &str| -> Option<String> {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         let r = o.call1(py, (p,)).ok()?;
         if r.is_none(py) {
           None
@@ -4941,7 +4943,7 @@ fn meta_copy_metadata_and_filename(
 }
 
 #[pyfunction]
-fn meta_add_value_to_field(py: Python<'_>, metadata: &Bound<'_, PyDict>, field: &str, value: &Bound<'_, PyAny>) -> PyResult<PyObject> {
+fn meta_add_value_to_field(py: Python<'_>, metadata: &Bound<'_, PyDict>, field: &str, value: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
   let mut meta = py_dict_to_metadata(metadata)?;
   let json_str = py
     .import("json")?
@@ -4966,7 +4968,7 @@ fn meta_iti_saptamii_title_extractor(text: &str, conclusion_pattern: &str) -> Py
 }
 
 #[pyfunction]
-fn meta_standardize_metadata(py: Python<'_>, metadata: &Bound<'_, PyDict>) -> PyResult<PyObject> {
+fn meta_standardize_metadata(py: Python<'_>, metadata: &Bound<'_, PyDict>) -> PyResult<Py<PyAny>> {
   let meta = py_dict_to_metadata(metadata)?;
   let out = conv(md_curation::library::metadata_helper::standardize_metadata(&meta))?;
   metadata_to_py_dict(py, &out)
@@ -4996,7 +4998,7 @@ fn meta_title_from_text(
 
 #[pyfunction]
 fn arr_get_parent_md(md_file: &Bound<'_, PyAny>) -> PyResult<Option<MdFile>> {
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let guard = mf.borrow();
   Ok(md_curation::library::arrangement::get_parent_md(&guard.inner).map(to_py_mdfile))
 }
@@ -5008,13 +5010,13 @@ fn arr_defolderify_single_md_dirs(dir_path: &str, dry_run: bool) -> PyResult<()>
 }
 
 #[pyfunction]
-fn arr_get_index_to_md(py: Python<'_>, dir_path: &str) -> PyResult<PyObject> {
+fn arr_get_index_to_md(py: Python<'_>, dir_path: &str) -> PyResult<Py<PyAny>> {
   let map = conv(md_curation::library::arrangement::get_index_to_md(dir_path))?;
   let dict = PyDict::new(py);
   for (k, v) in map {
     dict.set_item(k, to_py_mdfile(v))?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -5027,7 +5029,7 @@ fn arr_shift_contents(
   start_index: Option<i64>,
   end_index: Option<i64>,
   index_position: usize,
-  replacer: Option<PyObject>,
+  replacer: Option<Py<PyAny>>,
 ) -> PyResult<()> {
   let default_replacer = |mf: &mut md_curation::file::MdFile, content: &str| -> md_curation::Result<()> {
     mf.replace_content_metadata(Some(content), None, false, false)
@@ -5036,7 +5038,7 @@ fn arr_shift_contents(
     replacer.as_ref().map(|o| {
       let o = o.clone_ref(py);
       Box::new(move |mf: &mut md_curation::file::MdFile, content: &str| -> md_curation::Result<()> {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
           let py_mf = to_py_mdfile(mf.clone()).into_pyobject(py).map_err(|e| md_curation::error::MdError::msg(e.to_string()))?;
           o.call1(py, (py_mf, content)).map(|_| ()).map_err(|e| md_curation::error::MdError::msg(e.to_string()))
         })
@@ -5122,12 +5124,12 @@ fn arr_get_sub_path_id(sub_path: &str, basename_id_pattern: &str) -> PyResult<Op
 fn arr_get_sub_path_to_reference_map(
   py: Python<'_>,
   ref_dir: &str,
-  sub_path_id_maker: Option<PyObject>,
-) -> PyResult<PyObject> {
+  sub_path_id_maker: Option<Py<PyAny>>,
+) -> PyResult<Py<PyAny>> {
   let maker_box: Option<Box<dyn Fn(&str) -> Option<String>>> = sub_path_id_maker.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |p: &str| -> Option<String> {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         let r = o.call1(py, (p,)).ok()?;
         if r.is_none(py) { None } else { r.extract::<String>(py).ok() }
       })
@@ -5138,7 +5140,7 @@ fn arr_get_sub_path_to_reference_map(
   for (k, v) in map {
     dict.set_item(k, to_py_mdfile(v))?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -5150,7 +5152,7 @@ fn arr_get_md_level(md_path: &str, base_dir: Option<&str>) -> PyResult<usize> {
 #[pyo3(signature = (files, location_computer, dry_run=false))]
 fn arr_migrate(py: Python<'_>, files: Vec<String>, location_computer: &Bound<'_, PyAny>, dry_run: bool) -> PyResult<()> {
   let computer = |path: &str| -> Option<String> {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       let r = location_computer.call1((path,)).ok()?;
       if r.is_none() {
         None
@@ -5209,7 +5211,7 @@ fn arr_migrate_and_include(
   dry_run: bool,
 ) -> PyResult<()> {
   let computer = |path: &str| -> Option<String> {
-    Python::with_gil(|_py| {
+    Python::attach(|_py| {
       let r = location_computer.call1((path,)).ok()?;
       if r.is_none() {
         None
@@ -5219,7 +5221,7 @@ fn arr_migrate_and_include(
     })
   };
   let url_computer = |path: &str| -> String {
-    Python::with_gil(|_py| {
+    Python::attach(|_py| {
       new_url_computer
         .call1((path,))
         .and_then(|r| r.extract::<String>())
@@ -5261,7 +5263,7 @@ fn arr_rename_subfolders(
 ) -> PyResult<()> {
   let core_ref_map = if let Ok(s) = ref_map.extract::<String>() {
     md_curation::library::arrangement::RefMap::Path(s)
-  } else if let Ok(d) = ref_map.downcast::<PyDict>() {
+  } else if let Ok(d) = ref_map.cast::<PyDict>() {
     let mut m = indexmap::IndexMap::new();
     for (k, v) in d.iter() {
       let ks: String = k.extract().unwrap_or_default();
@@ -5292,7 +5294,7 @@ fn comb_combine_select_files_in_dir(
   } else {
     return Err(PyTypeError::new_err("source_fnames must be a list or pattern str"));
   };
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::library::combination::combine_select_files_in_dir(
     &mut guard.inner,
@@ -5311,7 +5313,7 @@ fn comb_combine_parts(dir_path: &str, pattern: &str, dry_run: bool) -> PyResult<
 #[pyfunction]
 #[pyo3(signature = (md_file, title_format="## %s\\n", dry_run=false))]
 fn comb_combine_files_in_dir(md_file: &Bound<'_, PyAny>, title_format: &str, dry_run: bool) -> PyResult<()> {
-  if let Ok(mf) = md_file.downcast::<MdFile>() {
+  if let Ok(mf) = md_file.cast::<MdFile>() {
     let mut guard = mf.borrow_mut();
     return conv(md_curation::library::combination::combine_files_in_dir(
       &mut guard.inner,
@@ -5368,14 +5370,14 @@ fn content_copy_contents(
   src_dir: &str,
   dest_dir: &str,
   detail_title: Option<&str>,
-  dest_content_condition: Option<PyObject>,
+  dest_content_condition: Option<Py<PyAny>>,
   create_missing_files: bool,
   dry_run: bool,
 ) -> PyResult<()> {
   let cond_box: Option<Box<dyn Fn(&str) -> bool>> = dest_content_condition.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |text: &str| -> bool {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (text,))
           .and_then(|r| r.extract::<bool>(py))
           .unwrap_or(false)
@@ -5599,24 +5601,24 @@ fn ch_split_vp_span_by_ext_includes(
   end_inline_idx: i64,
   base_title: &str,
   include_url_substrings: Option<Vec<String>>,
-) -> PyResult<Vec<(String, PyObject)>> {
+) -> PyResult<Vec<(String, Py<PyAny>)>> {
   let subs_owned: Vec<String> = include_url_substrings.unwrap_or_else(|| {
     vec!["vishvAsa-prastutiH/".to_string(), "sarva-prastutiH/".to_string()]
   });
   let sub_refs: Vec<&str> = subs_owned.iter().map(|s| s.as_str()).collect();
   let segments = conv(md_curation::content_processor::commentary::helper::split_vp_span_by_ext_includes(content, start_inline_idx, end_inline_idx, base_title, &sub_refs))?;
-  let mut out: Vec<(String, PyObject)> = Vec::new();
+  let mut out: Vec<(String, Py<PyAny>)> = Vec::new();
   for seg in &segments {
     match seg {
       md_curation::content_processor::commentary::helper::VpSegment::InlineRun(s, e) => {
-        let tup = Python::with_gil(|py| {
-          let t = pyo3::types::PyTuple::new(py, [s.to_object(py), e.to_object(py)]).expect("tuple");
-          t.to_object(py)
+        let tup = Python::attach(|py| {
+          let t = pyo3::types::PyTuple::new(py, [s.into_py_any(py).expect("into_py_any"), e.into_py_any(py).expect("into_py_any")]).expect("tuple");
+          t.into_py_any(py).expect("into_py_any")
         });
         out.push(("INLINE_RUN".to_string(), tup));
       }
       md_curation::content_processor::commentary::helper::VpSegment::Ext(item) => {
-        let obj = Python::with_gil(|py| to_py_prastuti(item).into_pyobject(py).expect("item py").to_object(py));
+        let obj = Python::attach(|py| to_py_prastuti(item).into_pyobject(py).expect("item py").into_py_any(py).expect("into_py_any"));
         out.push(("EXT_VP".to_string(), obj));
       }
     }
@@ -5631,7 +5633,7 @@ fn ch_move_detail_to_matching_file(
   py: Python<'_>,
   dest_dir: &str,
   source_file: &str,
-  dest_id_maker: Option<PyObject>,
+  dest_id_maker: Option<Py<PyAny>>,
   dest_pattern: Option<&str>,
   dest_title_pattern: &str,
   source_pattern: &str,
@@ -5644,7 +5646,7 @@ fn ch_move_detail_to_matching_file(
   let maker_box: Option<Box<dyn Fn(&md_curation::file::MdFile) -> Option<String>>> = dest_id_maker.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |mf: &md_curation::file::MdFile| -> Option<String> {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         let py_mf = to_py_mdfile(mf.clone()).into_pyobject(py).ok()?;
         let r = o.call1(py, (py_mf,)).ok()?;
         if r.is_none(py) { None } else { r.extract::<String>(py).ok() }
@@ -5732,13 +5734,13 @@ fn inc_set_collapsed_class(attrs: AttrsPy, collapsed: bool) -> AttrsPy {
 }
 
 #[pyfunction]
-fn inc_attrs_to_dict(py: Python<'_>, open_tag: &str) -> PyResult<PyObject> {
+fn inc_attrs_to_dict(py: Python<'_>, open_tag: &str) -> PyResult<Py<PyAny>> {
   let pairs = md_curation::content_processor::include::seeker::attrs_to_dict(open_tag);
   let dict = PyDict::new(py);
   for (k, v) in pairs {
     dict.set_item(k, v)?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -5791,7 +5793,7 @@ fn inc_get_js_include_spans_seeker(
 fn inc_innermost_js_include(pos: usize, includes: Vec<Bound<'_, PyAny>>) -> PyResult<Option<JsIncludeBlock>> {
   let mut cores: Vec<md_curation::content_processor::include::seeker::JsIncludeBlock> = Vec::new();
   for item in &includes {
-    let b = item.downcast::<JsIncludeBlock>()?;
+    let b = item.cast::<JsIncludeBlock>()?;
     cores.push(b.borrow().inner.clone());
   }
   Ok(md_curation::content_processor::include::seeker::innermost_js_include(pos, &cores)
@@ -5961,7 +5963,7 @@ fn inc_migrate_and_replace_texts(
   md_file: &Bound<'_, PyAny>,
   text_patterns: Vec<String>,
   replacement_maker: &Bound<'_, PyAny>,
-  migrated_text_processor: Option<PyObject>,
+  migrated_text_processor: Option<Py<PyAny>>,
   destination_path_maker: &Bound<'_, PyAny>,
   title_maker: &Bound<'_, PyAny>,
   migration_mode: &str,
@@ -5969,7 +5971,7 @@ fn inc_migrate_and_replace_texts(
 ) -> PyResult<()> {
   let repl_clone = replacement_maker.clone().unbind();
   let replacement_fn = Box::new(move |text: &str, path: Option<&str>| -> String {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       repl_clone
         .call1(py, (text, path))
         .and_then(|r| {
@@ -5985,7 +5987,7 @@ fn inc_migrate_and_replace_texts(
   let proc_box: Option<Box<dyn Fn(&str) -> String>> = migrated_text_processor.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |text: &str| -> String {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         o.call1(py, (text,))
           .and_then(|r| r.extract::<String>(py))
           .unwrap_or_else(|_| text.to_string())
@@ -5994,7 +5996,7 @@ fn inc_migrate_and_replace_texts(
   });
   let dest_clone = destination_path_maker.clone().unbind();
   let dest_fn = Box::new(move |title: &str, original_path: &str| -> Option<String> {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       let r = dest_clone.call1(py, (title, original_path)).ok()?;
       if r.is_none(py) {
         None
@@ -6005,7 +6007,7 @@ fn inc_migrate_and_replace_texts(
   }) as Box<dyn Fn(&str, &str) -> Option<String>>;
   let title_clone = title_maker.clone().unbind();
   let title_fn = Box::new(move |text_matched: &str, index: usize, file_title: &str| -> md_curation::Result<String> {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       title_clone
         .call1(py, (text_matched, index, file_title))
         .and_then(|r| {
@@ -6024,7 +6026,7 @@ fn inc_migrate_and_replace_texts(
     destination_path_maker: &*dest_fn,
     title_maker: &*title_fn,
   };
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::content_processor::include::maker::migrate_and_replace_texts(
     &mut guard.inner,
@@ -6066,9 +6068,9 @@ enum UrlFilterOwned {
   Callable(Box<dyn Fn(&str) -> bool>),
 }
 
-fn url_filter_from_py(py: Python<'_>, arg: &Option<PyObject>) -> Option<UrlFilterOwned> {
+fn url_filter_from_py(py: Python<'_>, arg: &Option<Py<PyAny>>) -> Option<UrlFilterOwned> {
   let obj = arg.as_ref()?;
-  Python::with_gil(|py| {
+  Python::attach(|py| {
     let bound = obj.bind(py);
     if bound.is_none() {
       return None;
@@ -6076,7 +6078,7 @@ fn url_filter_from_py(py: Python<'_>, arg: &Option<PyObject>) -> Option<UrlFilte
     if bound.is_callable() {
       let o = obj.clone_ref(py);
       let f: Box<dyn Fn(&str) -> bool> = Box::new(move |url: &str| -> bool {
-        Python::with_gil(|py| {
+        Python::attach(|py| {
           o.call1(py, (url,))
             .and_then(|r| r.extract::<bool>(py))
             .unwrap_or(false)
@@ -6100,13 +6102,13 @@ fn url_filter_ref(owned: &UrlFilterOwned) -> md_curation::content_processor::inc
 }
 
 fn dir_paths_from_py(arg: &Bound<'_, PyAny>) -> PyResult<Vec<String>> {
-  if let Ok(mf) = arg.downcast::<MdFile>() {
+  if let Ok(mf) = arg.cast::<MdFile>() {
     return Ok(vec![mf.borrow().inner.file_path.clone()]);
   }
-  if let Ok(list) = arg.downcast::<PyList>() {
+  if let Ok(list) = arg.cast::<PyList>() {
     return Ok(list.iter().map(|item| path_to_string(&item)).collect());
   }
-  if let Ok(tup) = arg.downcast::<PyTuple>() {
+  if let Ok(tup) = arg.cast::<PyTuple>() {
     return Ok(tup.iter().map(|item| path_to_string(&item)).collect());
   }
   if let Ok(s) = arg.extract::<String>() {
@@ -6202,7 +6204,7 @@ fn inc_fix_include_titles_in_content(
   fix_nested_vp_includetitle_true: bool,
   unwrap_nested_vp_details: bool,
   update_prefill_wrappers: bool,
-  url_filter: Option<PyObject>,
+  url_filter: Option<Py<PyAny>>,
   require_balanced_tags: bool,
 ) -> PyResult<(String, Vec<IncludeTitleChangePy>)> {
   let opts = fixer_options_from_py(sarva_title, vp_title, sarva_segment, vp_segment, sarva_title_aliases, vp_title_aliases, extra_wrong_sarva_titles, fix_sarva_includetitle_true, fix_sarva_includetitle_false, fix_missing_sarva_title, overwrite_custom_sarva_titles, collapse_sarva_leaves, ensure_sarva_collapsed, fix_missing_vp_title, enforce_sarva_vp_title_id_only, sarva_host_segment, fix_nested_vp_missing_includetitle, fix_nested_vp_includetitle_true, unwrap_nested_vp_details, update_prefill_wrappers, require_balanced_tags);
@@ -6219,7 +6221,7 @@ fn inc_fix_include_titles(
   py: Python<'_>,
   dir_paths: &Bound<'_, PyAny>,
   dry_run: bool,
-  file_name_filter: Option<PyObject>,
+  file_name_filter: Option<Py<PyAny>>,
   propagate_transitive: bool,
   hugo_base_dir: &str,
   transitive_roots: Option<Bound<'_, PyAny>>,
@@ -6293,7 +6295,7 @@ fn inc_audit_vp_include_titles_in_content(
 fn inc_audit_vp_include_titles(
   py: Python<'_>,
   dir_paths: &Bound<'_, PyAny>,
-  file_name_filter: Option<PyObject>,
+  file_name_filter: Option<Py<PyAny>>,
   exclude_dir_names: Option<Vec<String>>,
   exclude_dir_prefixes: Option<Vec<String>>,
   vp_title: &str,
@@ -6330,11 +6332,11 @@ fn heading_opts(fix_deep: bool, fix_shallow_titles: bool, fix_top_h1_mirrors: bo
   }
 }
 
-fn bracket_predicate_from_py(py: Python<'_>, pred: &Option<PyObject>) -> Option<Box<dyn Fn(&str, Option<&str>, &[md_curation::content_processor::section_helper::HeadingMatch], &md_curation::content_processor::include::seeker::Attrs, usize) -> bool>> {
+fn bracket_predicate_from_py(py: Python<'_>, pred: &Option<Py<PyAny>>) -> Option<Box<dyn Fn(&str, Option<&str>, &[md_curation::content_processor::section_helper::HeadingMatch], &md_curation::content_processor::include::seeker::Attrs, usize) -> bool>> {
   pred.as_ref().map(|o| {
     let o = o.clone_ref(py);
     Box::new(move |url: &str, target_fp: Option<&str>, target_headings: &[md_curation::content_processor::section_helper::HeadingMatch], attrs: &md_curation::content_processor::include::seeker::Attrs, enc_lvl: usize| -> bool {
-      Python::with_gil(|py| {
+      Python::attach(|py| {
         let headings: Vec<HeadingMatch> = target_headings
           .iter()
           .map(|h| HeadingMatch { level: h.level, title: h.title.clone(), line: h.line.clone(), start: h.start, end: h.end })
@@ -6369,7 +6371,7 @@ fn inc_audit_include_heading_levels_in_content(
   fix_deep: bool,
   fix_shallow_titles: bool,
   fix_top_h1_mirrors: bool,
-  b_bracket_predicate: Option<PyObject>,
+  b_bracket_predicate: Option<Py<PyAny>>,
 ) -> PyResult<Vec<IncludeHeadingIssuePy>> {
   let opts = heading_opts(fix_deep, fix_shallow_titles, fix_top_h1_mirrors, true);
   let pred = bracket_predicate_from_py(py, &b_bracket_predicate);
@@ -6396,7 +6398,7 @@ fn inc_fix_include_heading_levels_in_content(
   fix_deep: bool,
   fix_shallow_titles: bool,
   fix_top_h1_mirrors: bool,
-  b_bracket_predicate: Option<PyObject>,
+  b_bracket_predicate: Option<Py<PyAny>>,
   sync_prefill: bool,
 ) -> PyResult<(String, Vec<IncludeHeadingChangePy>)> {
   let opts = heading_opts(fix_deep, fix_shallow_titles, fix_top_h1_mirrors, sync_prefill);
@@ -6426,7 +6428,7 @@ fn inc_audit_include_heading_levels(
   fix_deep: bool,
   fix_shallow_titles: bool,
   fix_top_h1_mirrors: bool,
-  b_bracket_predicate: Option<PyObject>,
+  b_bracket_predicate: Option<Py<PyAny>>,
 ) -> PyResult<Vec<IncludeHeadingIssuePy>> {
   let paths = dir_paths_from_py(dir_paths)?;
   let names_owned: Vec<String> = exclude_dir_names.unwrap_or_else(|| vec![".git".into(), "public".into(), "themes".into(), "resources".into(), "node_modules".into()]);
@@ -6464,7 +6466,7 @@ fn inc_fix_include_heading_levels(
   fix_deep: bool,
   fix_shallow_titles: bool,
   fix_top_h1_mirrors: bool,
-  b_bracket_predicate: Option<PyObject>,
+  b_bracket_predicate: Option<Py<PyAny>>,
   sync_prefill: bool,
 ) -> PyResult<IncludeHeadingFixReportPy> {
   let paths = dir_paths_from_py(dir_paths)?;
@@ -6511,7 +6513,7 @@ fn inc_replace_js_includes(
 ) -> PyResult<String> {
   let repl_clone = replacer.clone().unbind();
   let repl_fn = |block: &md_curation::content_processor::include::seeker::JsIncludeBlock| -> Option<String> {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       let py_block = js_block_to_py(block).into_pyobject(py).ok()?;
       let r = repl_clone.call1(py, (py_block,)).ok()?;
       if r.is_none(py) {
@@ -6561,7 +6563,7 @@ fn inc_strip_js_includes(
 fn inc_transform_include_lines(md_file: &Bound<'_, PyAny>, transformer: &Bound<'_, PyAny>, dry_run: bool) -> PyResult<()> {
   let trans_clone = transformer.clone().unbind();
   let trans_fn = |block: &md_curation::content_processor::include::seeker::JsIncludeBlock| -> Option<String> {
-    Python::with_gil(|py| {
+    Python::attach(|py| {
       let py_block = js_block_to_py(block).into_pyobject(py).ok()?;
       let r = trans_clone.call1(py, (py_block,)).ok()?;
       if r.is_none(py) {
@@ -6571,7 +6573,7 @@ fn inc_transform_include_lines(md_file: &Bound<'_, PyAny>, transformer: &Bound<'
       }
     })
   };
-  let mf = md_file.downcast::<MdFile>()?;
+  let mf = md_file.cast::<MdFile>()?;
   let mut guard = mf.borrow_mut();
   conv(md_curation::content_processor::include::transformer::transform_include_lines(&mut guard.inner, &trans_fn, dry_run))
 }
@@ -6606,7 +6608,7 @@ fn inc_surgical_prefill_content(
   py: Python<'_>,
   content: &str,
   container_file_path: &str,
-  url_filter: Option<PyObject>,
+  url_filter: Option<Py<PyAny>>,
   hugo_base_dir: &str,
   only_if_prefilled: bool,
   only_if_empty: bool,
@@ -6631,8 +6633,8 @@ fn inc_surgical_prefill_content(
 fn inc_surgical_prefill_includes(
   py: Python<'_>,
   dir_path: &str,
-  url_filter: Option<PyObject>,
-  file_name_filter: Option<PyObject>,
+  url_filter: Option<Py<PyAny>>,
+  file_name_filter: Option<Py<PyAny>>,
   hugo_base_dir: &str,
   only_if_prefilled: bool,
   only_if_empty: bool,
@@ -6667,7 +6669,7 @@ fn inc_surgical_prefill_transitive(
   dry_run: bool,
 ) -> PyResult<Vec<String>> {
   let paths = dir_paths_from_py(dir_paths)?;
-  let changed: Vec<String> = if let Ok(list) = changed_file_paths.downcast::<PyList>() {
+  let changed: Vec<String> = if let Ok(list) = changed_file_paths.cast::<PyList>() {
     list.iter().map(|item| path_to_string(&item)).collect()
   } else {
     vec![path_to_string(changed_file_paths)]
@@ -6688,19 +6690,19 @@ fn inc_surgical_prefill_transitive(
   .map(|set| set.into_iter().collect())
 }
 
-fn deinclude_title_from_py(py: Python<'_>, title: &Option<PyObject>) -> (Option<String>, Option<Box<dyn Fn(&str, &str, &str) -> Option<String>>>) {
+fn deinclude_title_from_py(py: Python<'_>, title: &Option<Py<PyAny>>) -> (Option<String>, Option<Box<dyn Fn(&str, &str, &str) -> Option<String>>>) {
   // Returns (fixed_title, callable_box). None fixed + no callable = Default;
   // Some("") is an explicit empty title (no wrapper), matching Python semantics.
   match title {
     None => (None, None),
-    Some(o) => Python::with_gil(|py| {
+    Some(o) => Python::attach(|py| {
       let bound = o.bind(py);
       if bound.is_none() {
         (None, None)
       } else if bound.is_callable() {
         let oc = o.clone_ref(py);
         let f: Box<dyn Fn(&str, &str, &str) -> Option<String>> = Box::new(move |url: &str, open_tag: &str, default_title: &str| -> Option<String> {
-          Python::with_gil(|py| {
+          Python::attach(|py| {
             let r = oc.call1(py, (url, open_tag, default_title)).ok()?;
             if r.is_none(py) {
               None
@@ -6726,9 +6728,9 @@ fn inc_deinclude_content(
   py: Python<'_>,
   content: &str,
   container_file_path: &str,
-  url_filter: Option<PyObject>,
+  url_filter: Option<Py<PyAny>>,
   prefill: bool,
-  title: Option<PyObject>,
+  title: Option<Py<PyAny>>,
   preserve_open_state: bool,
   hugo_base_dir: &str,
   skip_fenced_code: bool,
@@ -6762,18 +6764,18 @@ fn inc_deinclude_content(
 fn inc_deinclude(
   py: Python<'_>,
   dir_path: &str,
-  url_filter: Option<PyObject>,
-  file_name_filter: Option<PyObject>,
+  url_filter: Option<Py<PyAny>>,
+  file_name_filter: Option<Py<PyAny>>,
   file_pattern: &str,
   prefill: bool,
-  title: Option<PyObject>,
+  title: Option<Py<PyAny>>,
   preserve_open_state: bool,
   delete_included_files: bool,
   reference_check_roots: Option<Bound<'_, PyAny>>,
   require_balanced_tags: bool,
   hugo_base_dir: &str,
   dry_run: bool,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
   use md_curation::content_processor::include::transformer::DeincludeTitle;
   let owned = url_filter_from_py(py, &url_filter);
   let filter_ref = owned.as_ref().map(url_filter_ref);
@@ -6806,14 +6808,14 @@ fn inc_deinclude(
     dry_run,
   ))?;
   let dict = PyDict::new(py);
-  let to_set = |items: &std::collections::HashSet<String>| -> PyResult<PyObject> {
+  let to_set = |items: &std::collections::HashSet<String>| -> PyResult<Py<PyAny>> {
     let set = pyo3::types::PySet::new(py, items.iter())?;
-    Ok(set.to_object(py))
+    Ok(set.into_py_any(py).expect("into_py_any"))
   };
   dict.set_item("updated_files", to_set(&report.updated_files)?)?;
   dict.set_item("deleted_files", to_set(&report.deleted_files)?)?;
   dict.set_item("retained_referenced_files", to_set(&report.retained_referenced_files)?)?;
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6822,7 +6824,7 @@ fn inc_deinclude(
 fn inc_prefill_includes(
   py: Python<'_>,
   dir_path: &str,
-  file_name_filter: Option<PyObject>,
+  file_name_filter: Option<Py<PyAny>>,
   dry_run: bool,
   hugo_base_dir: &str,
   dynamic_loading: bool,
@@ -6841,16 +6843,16 @@ fn inc_prefill_includes(
 
 // ---------- ocr_helper bindings ----------
 
-fn ocr_scramble_to_py(py: Python<'_>, s: &md_curation::content_processor::ocr_helper::VerticalLineScramble) -> PyResult<PyObject> {
+fn ocr_scramble_to_py(py: Python<'_>, s: &md_curation::content_processor::ocr_helper::VerticalLineScramble) -> PyResult<Py<PyAny>> {
   let d = PyDict::new(py);
   d.set_item("line", s.line)?;
   d.set_item("kind", &s.kind)?;
   d.set_item("match", &s.r#match)?;
   d.set_item("context", &s.context)?;
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
-fn ocr_proofread_report_to_py(py: Python<'_>, r: &md_curation::content_processor::ocr_helper::ProofreadReport, include_proofreaders: bool) -> PyResult<PyObject> {
+fn ocr_proofread_report_to_py(py: Python<'_>, r: &md_curation::content_processor::ocr_helper::ProofreadReport, include_proofreaders: bool) -> PyResult<Py<PyAny>> {
   use md_curation::content_processor::ocr_helper::PageOrderIssue;
   let d = PyDict::new(py);
   d.set_item("chars", r.chars)?;
@@ -6858,12 +6860,12 @@ fn ocr_proofread_report_to_py(py: Python<'_>, r: &md_curation::content_processor
   d.set_item("found_pages", &r.found_pages)?;
   d.set_item("missing_pages", &r.missing_pages)?;
   d.set_item("duplicate_pages", &r.duplicate_pages)?;
-  let ooo: Vec<PyObject> = r
+  let ooo: Vec<Py<PyAny>> = r
     .out_of_order_pages
     .iter()
     .map(|i| match i {
-      PageOrderIssue::Number(n) => n.to_object(py),
-      PageOrderIssue::Text(t) => t.to_object(py),
+      PageOrderIssue::Number(n) => n.into_py_any(py).expect("into_py_any"),
+      PageOrderIssue::Text(t) => t.into_py_any(py).expect("into_py_any"),
     })
     .collect();
   d.set_item("out_of_order_pages", ooo)?;
@@ -6891,19 +6893,19 @@ fn ocr_proofread_report_to_py(py: Python<'_>, r: &md_curation::content_processor
     d.set_item("heading_issues", hi)?;
   }
   if let Some(scrambles) = &r.vertical_line_scrambles {
-    let items: Vec<PyObject> = scrambles.iter().map(|s| ocr_scramble_to_py(py, s)).collect::<PyResult<Vec<PyObject>>>()?;
+    let items: Vec<Py<PyAny>> = scrambles.iter().map(|s| ocr_scramble_to_py(py, s)).collect::<PyResult<Vec<Py<PyAny>>>>()?;
     d.set_item("vertical_line_scrambles", items)?;
   }
   if include_proofreaders {
     d.set_item("proofreaders", &r.proofreaders)?;
   }
   d.set_item("ok", r.ok)?;
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
-fn ocr_hygiene_report_to_py(py: Python<'_>, r: &md_curation::content_processor::ocr_helper::HygieneReport) -> PyResult<PyObject> {
+fn ocr_hygiene_report_to_py(py: Python<'_>, r: &md_curation::content_processor::ocr_helper::HygieneReport) -> PyResult<Py<PyAny>> {
   let d = PyDict::new(py);
-  let nd: Vec<PyObject> = r
+  let nd: Vec<Py<PyAny>> = r
     .non_dev_indic
     .iter()
     .map(|h| {
@@ -6911,11 +6913,11 @@ fn ocr_hygiene_report_to_py(py: Python<'_>, r: &md_curation::content_processor::
       hd.set_item("line", h.line).ok();
       hd.set_item("char", &h.ch).ok();
       hd.set_item("context", &h.context).ok();
-      hd.to_object(py)
+      hd.into_py_any(py).expect("into_py_any")
     })
     .collect();
   d.set_item("non_dev_indic", nd)?;
-  let um: Vec<PyObject> = r
+  let um: Vec<Py<PyAny>> = r
     .uncertain_markers
     .iter()
     .map(|h| {
@@ -6923,23 +6925,23 @@ fn ocr_hygiene_report_to_py(py: Python<'_>, r: &md_curation::content_processor::
       hd.set_item("line", h.line).ok();
       hd.set_item("marker", &h.marker).ok();
       hd.set_item("context", &h.context).ok();
-      hd.to_object(py)
+      hd.into_py_any(py).expect("into_py_any")
     })
     .collect();
   d.set_item("uncertain_markers", um)?;
-  let lt: Vec<PyObject> = r
+  let lt: Vec<Py<PyAny>> = r
     .long_tokens
     .iter()
     .map(|h| {
       let hd = PyDict::new(py);
       hd.set_item("line", h.line).ok();
       hd.set_item("token", &h.token).ok();
-      hd.to_object(py)
+      hd.into_py_any(py).expect("into_py_any")
     })
     .collect();
   d.set_item("long_tokens", lt)?;
   d.set_item("ok", r.ok)?;
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
 fn ocr_str_list_arg(arg: &Option<Bound<'_, PyAny>>) -> Option<Vec<String>> {
@@ -6947,9 +6949,9 @@ fn ocr_str_list_arg(arg: &Option<Bound<'_, PyAny>>) -> Option<Vec<String>> {
     None => None,
     Some(v) if v.is_none() => None,
     Some(v) => {
-      if let Ok(list) = v.downcast::<PyList>() {
+      if let Ok(list) = v.cast::<PyList>() {
         Some(list.iter().map(|i| path_to_string(&i)).collect())
-      } else if let Ok(tup) = v.downcast::<PyTuple>() {
+      } else if let Ok(tup) = v.cast::<PyTuple>() {
         Some(tup.iter().map(|i| path_to_string(&i)).collect())
       } else {
         Some(vec![path_to_string(v)])
@@ -6963,7 +6965,7 @@ fn ocr_digit_map_arg(arg: &Option<Bound<'_, PyAny>>) -> Option<std::collections:
   if v.is_none() {
     return None;
   }
-  let d = v.downcast::<PyDict>().ok()?;
+  let d = v.cast::<PyDict>().ok()?;
   let mut map = std::collections::HashMap::new();
   for (k, val) in d.iter() {
     let ks = path_to_string(&k);
@@ -7077,7 +7079,7 @@ fn ocr_validate_proofread_markdown(
   ignore_unspaced_page_markers: bool,
   strict_markers: bool,
   check_vertical_scrambles: bool,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
   let opts = md_curation::content_processor::ocr_helper::ValidateOptions {
     expected_pages: ocr_str_list_arg(&expected_pages),
     ignore_html_tags: ocr_str_list_arg(&ignore_html_tags).unwrap_or_default(),
@@ -7103,7 +7105,7 @@ fn ocr_audit_proofread_dir(
   check_vertical_scrambles: bool,
   include_index_files: bool,
   skip_dir_names: Option<Bound<'_, PyAny>>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
   let opts = md_curation::content_processor::ocr_helper::AuditProofreadOptions {
     ignore_html_tags: ocr_str_list_arg(&ignore_html_tags).unwrap_or_else(|| vec!["details".into(), "summary".into(), "img".into(), "br".into()]),
     check_headings,
@@ -7118,7 +7120,7 @@ fn ocr_audit_proofread_dir(
   for (name, report) in &reports {
     dict.set_item(name, ocr_proofread_report_to_py(py, report, true)?)?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -7130,7 +7132,7 @@ fn ocr_audit_cross_file_pages(
   expected_end: Option<i64>,
   include_index_files: bool,
   skip_dir_names: Option<Bound<'_, PyAny>>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
   let opts = md_curation::content_processor::ocr_helper::AuditCrossFileOptions {
     expected_start,
     expected_end,
@@ -7154,7 +7156,7 @@ fn ocr_audit_cross_file_pages(
   for (k, v) in &report.file_ranges {
     match v {
       Some((a, b)) => {
-        let t = pyo3::types::PyTuple::new(py, [a.to_object(py), b.to_object(py)])?;
+        let t = pyo3::types::PyTuple::new(py, [a.into_py_any(py).expect("into_py_any"), b.into_py_any(py).expect("into_py_any")])?;
         ranges.set_item(k, t)?;
       }
       None => {
@@ -7163,12 +7165,12 @@ fn ocr_audit_cross_file_pages(
     }
   }
   d.set_item("file_ranges", ranges)?;
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
 #[pyo3(signature = (text, skip_mulam=true, min_long_word_len=38))]
-fn ocr_scan_sanskrit_markdown_hygiene(py: Python<'_>, text: &str, skip_mulam: bool, min_long_word_len: usize) -> PyResult<PyObject> {
+fn ocr_scan_sanskrit_markdown_hygiene(py: Python<'_>, text: &str, skip_mulam: bool, min_long_word_len: usize) -> PyResult<Py<PyAny>> {
   let opts = md_curation::content_processor::ocr_helper::HygieneOptions { skip_mulam, min_long_word_len };
   let report = md_curation::content_processor::ocr_helper::scan_sanskrit_markdown_hygiene(text, &opts);
   ocr_hygiene_report_to_py(py, &report)
@@ -7183,7 +7185,7 @@ fn ocr_audit_sanskrit_markdown_hygiene_dir(
   min_long_word_len: usize,
   include_index_files: bool,
   skip_dir_names: Option<Bound<'_, PyAny>>,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
   let opts = md_curation::content_processor::ocr_helper::HygieneDirOptions {
     skip_mulam,
     min_long_word_len,
@@ -7195,11 +7197,11 @@ fn ocr_audit_sanskrit_markdown_hygiene_dir(
   for (name, report) in &reports {
     dict.set_item(name, ocr_hygiene_report_to_py(py, report)?)?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
-fn ocr_find_vertical_line_scrambles(py: Python<'_>, text: &str) -> PyResult<Vec<PyObject>> {
+fn ocr_find_vertical_line_scrambles(py: Python<'_>, text: &str) -> PyResult<Vec<Py<PyAny>>> {
   md_curation::content_processor::ocr_helper::find_vertical_line_scrambles(text)
     .iter()
     .map(|s| ocr_scramble_to_py(py, s))
@@ -7207,7 +7209,7 @@ fn ocr_find_vertical_line_scrambles(py: Python<'_>, text: &str) -> PyResult<Vec<
 }
 
 #[pyfunction]
-fn ocr_detect_faux_bold_stuttering(py: Python<'_>, text: &str) -> PyResult<PyObject> {
+fn ocr_detect_faux_bold_stuttering(py: Python<'_>, text: &str) -> PyResult<Py<PyAny>> {
   let r = md_curation::content_processor::ocr_helper::detect_faux_bold_stuttering(text);
   let d = PyDict::new(py);
   d.set_item("has_stuttering", r.has_stuttering)?;
@@ -7215,7 +7217,7 @@ fn ocr_detect_faux_bold_stuttering(py: Python<'_>, text: &str) -> PyResult<PyObj
   d.set_item("token_repeats", &r.token_repeats)?;
   d.set_item("phrase_repeats", &r.phrase_repeats)?;
   d.set_item("broken_deva_wraps", &r.broken_deva_wraps)?;
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -7234,7 +7236,7 @@ fn ocr_assess_ocr_quality(
   allow_cjk_or_arabic: bool,
   max_stray_script_chars: usize,
   soft_cap_ratio: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
   let opts = md_curation::content_processor::ocr_helper::AssessOcrOptions {
     min_chars_per_page,
     allow_cjk_or_arabic,
@@ -7244,14 +7246,14 @@ fn ocr_assess_ocr_quality(
   let r = md_curation::content_processor::ocr_helper::assess_ocr_quality(text, &opts);
   let d = PyDict::new(py);
   d.set_item("total_pages", r.total_pages)?;
-  let flagged: Vec<PyObject> = r
+  let flagged: Vec<Py<PyAny>> = r
     .flagged_pages
     .iter()
     .map(|p| {
       let pd = PyDict::new(py);
       pd.set_item("page", &p.page).ok();
       pd.set_item("reasons", &p.reasons).ok();
-      pd.to_object(py)
+      pd.into_py_any(py).expect("into_py_any")
     })
     .collect();
   d.set_item("flagged_pages", flagged)?;
@@ -7260,7 +7262,7 @@ fn ocr_assess_ocr_quality(
   d.set_item("local_vision_soft_cap", r.local_vision_soft_cap)?;
   d.set_item("exceeds_soft_cap", r.exceeds_soft_cap)?;
   d.set_item("recommendation", &r.recommendation)?;
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -7327,7 +7329,7 @@ fn ocr_detect_page_number_map(
   exclude_lns: Option<Vec<i64>>,
   small_page_threshold: i64,
   header_slop: usize,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
   let book_owned = ocr_str_list_arg(&book_running_headers).unwrap_or_default();
   let topic_owned = ocr_str_list_arg(&topic_running_headers).unwrap_or_default();
   let dm = ocr_digit_map_arg(&digit_map);
@@ -7339,7 +7341,7 @@ fn ocr_detect_page_number_map(
   for (k, v) in &map {
     dict.set_item(*k, *v)?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7357,13 +7359,13 @@ fn ocr_is_garbage_ocr_line(
 }
 
 #[pyfunction]
-fn ocr_kannada_digit_map(py: Python<'_>) -> PyResult<PyObject> {
+fn ocr_kannada_digit_map(py: Python<'_>) -> PyResult<Py<PyAny>> {
   let map = md_curation::content_processor::ocr_helper::kannada_digit_map();
   let dict = PyDict::new(py);
   for (k, v) in map {
     dict.set_item(k.to_string(), v)?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -7405,14 +7407,14 @@ fn ocr_segment_reference_entries(text: &str, unwrap_latin_hyphens: bool) -> Vec<
   md_curation::content_processor::ocr_helper::segment_reference_entries(text, unwrap_latin_hyphens)
 }
 
-fn ocr_alignment_to_py(py: Python<'_>, a: &md_curation::content_processor::ocr_helper::Alignment) -> PyResult<PyObject> {
+fn ocr_alignment_to_py(py: Python<'_>, a: &md_curation::content_processor::ocr_helper::Alignment) -> PyResult<Py<PyAny>> {
   let d = PyDict::new(py);
   d.set_item("entry", &a.entry)?;
   d.set_item("page_id", &a.page_id)?;
   d.set_item("page_index", a.page_index)?;
   d.set_item("score", a.score)?;
   d.set_item("low_confidence", a.low_confidence)?;
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7425,7 +7427,7 @@ fn ocr_align_entries_to_pages(
   step_cost: f64,
   skip_penalty: f64,
   min_score: f64,
-) -> PyResult<Vec<PyObject>> {
+) -> PyResult<Vec<Py<PyAny>>> {
   let opts = md_curation::content_processor::ocr_helper::AlignOptions { step_cost, skip_penalty, min_score };
   let alignments = conv(md_curation::content_processor::ocr_helper::align_entries_to_pages(&entries, ocr_text, &opts))?;
   alignments.iter().map(|a| ocr_alignment_to_py(py, a)).collect()
@@ -7441,16 +7443,16 @@ fn ocr_insert_page_markers_from_witness(
   step_cost: f64,
   skip_penalty: f64,
   min_score: f64,
-) -> PyResult<(String, PyObject)> {
+) -> PyResult<(String, Py<PyAny>)> {
   let opts = md_curation::content_processor::ocr_helper::AlignOptions { step_cost, skip_penalty, min_score };
   let (text, summary) = conv(md_curation::content_processor::ocr_helper::insert_page_markers_from_witness(&entries, ocr_text, &opts))?;
   let d = PyDict::new(py);
-  let aligns: Vec<PyObject> = summary.alignments.iter().map(|a| ocr_alignment_to_py(py, a)).collect::<PyResult<Vec<PyObject>>>()?;
+  let aligns: Vec<Py<PyAny>> = summary.alignments.iter().map(|a| ocr_alignment_to_py(py, a)).collect::<PyResult<Vec<Py<PyAny>>>>()?;
   d.set_item("alignments", aligns)?;
   d.set_item("assigned_pages", &summary.assigned_pages)?;
   d.set_item("skipped_pages", &summary.skipped_pages)?;
   d.set_item("low_confidence_entries", &summary.low_confidence_entries)?;
-  Ok((text, d.to_object(py)))
+  Ok((text, d.into_py_any(py).expect("into_py_any")))
 }
 
 #[pyfunction]
@@ -7460,10 +7462,10 @@ fn ocr_reorder_page_entries_by_witness(
   ocr_blocks: Vec<String>,
   witness_entries: Vec<String>,
   min_score: f64,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
   let r = md_curation::content_processor::ocr_helper::reorder_page_entries_by_witness(&ocr_blocks, &witness_entries, min_score);
   let d = PyDict::new(py);
-  let pairs: Vec<PyObject> = r
+  let pairs: Vec<Py<PyAny>> = r
     .pairs
     .iter()
     .map(|p| {
@@ -7473,14 +7475,14 @@ fn ocr_reorder_page_entries_by_witness(
       pd.set_item("ocr_index", p.ocr_index).ok();
       pd.set_item("ocr", &p.ocr).ok();
       pd.set_item("score", p.score).ok();
-      pd.to_object(py)
+      pd.into_py_any(py).expect("into_py_any")
     })
     .collect();
   d.set_item("pairs", pairs)?;
   d.set_item("ordered_ocr_blocks", &r.ordered_ocr_blocks)?;
   d.set_item("unmatched_ocr", &r.unmatched_ocr)?;
   d.set_item("unmatched_witness", &r.unmatched_witness)?;
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
@@ -7586,7 +7588,7 @@ fn vp_iter_md_files(paths: Vec<String>) -> PyResult<Vec<String>> {
 
 #[pyfunction]
 #[pyo3(signature = (target, snapshot_path=None))]
-fn vp_snapshot_mulam(py: Python<'_>, target: &str, snapshot_path: Option<&str>) -> PyResult<PyObject> {
+fn vp_snapshot_mulam(py: Python<'_>, target: &str, snapshot_path: Option<&str>) -> PyResult<Py<PyAny>> {
   let target_path = std::path::Path::new(target);
   let snap_path = snapshot_path.map(std::path::Path::new);
   let result = if target_path.is_dir() {
@@ -7598,7 +7600,7 @@ fn vp_snapshot_mulam(py: Python<'_>, target: &str, snapshot_path: Option<&str>) 
   for (k, v) in &result {
     dict.set_item(k, v)?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7631,13 +7633,13 @@ fn vp_dump_vp_blocks(md_path: &str, out_path: Option<&str>) -> PyResult<String> 
 
 #[pyfunction]
 #[pyo3(signature = (edited_text, preserve_verse_breaks=true))]
-fn vp_parse_edited_vp_blocks(py: Python<'_>, edited_text: &str, preserve_verse_breaks: bool) -> PyResult<PyObject> {
+fn vp_parse_edited_vp_blocks(py: Python<'_>, edited_text: &str, preserve_verse_breaks: bool) -> PyResult<Py<PyAny>> {
   let map = conv(md_curation::content_processor::vp_helper::parse_edited_vp_blocks(edited_text, preserve_verse_breaks))?;
   let dict = PyDict::new(py);
   for (k, v) in map {
     dict.set_item(k, v)?;
   }
-  Ok(dict.to_object(py))
+  Ok(dict.into_py_any(py).expect("into_py_any"))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -7655,7 +7657,7 @@ fn vp_apply_vp_blocks(
   ignore_html_tags: Option<Bound<'_, PyAny>>,
   strict_markers: bool,
   check_headings: bool,
-) -> PyResult<PyObject> {
+) -> PyResult<Py<PyAny>> {
   let opts = md_curation::content_processor::vp_helper::ApplyVpOptions {
     proofreader: proofreader.map(|s| s.to_string()),
     preserve_verse_breaks,
@@ -7677,7 +7679,7 @@ fn vp_apply_vp_blocks(
   d.set_item("mulams_verified", result.mulams_verified)?;
   d.set_item("flags", &result.flags)?;
   d.set_item("ok", result.ok)?;
-  Ok(d.to_object(py))
+  Ok(d.into_py_any(py).expect("into_py_any"))
 }
 
 #[pyfunction]
