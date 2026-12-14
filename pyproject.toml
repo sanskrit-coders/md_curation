@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "md_curation"
-version = "0.2.4"
+version = "0.2.5"
 description = "Markdown curation toolkit: frontmatter, sections, details blocks, footnotes, includes, and library transforms (Rust core, Python shell)."
 readme = "README.md"
 requires-python = ">=3.12"
@@ -17,8 +17,8 @@ classifiers = [
   "Operating System :: OS Independent",
 ]
 dependencies = [
-  "curation_utils>=0.3.1",
-  "indic_transliteration>=2.3.108",
+  "curation_utils>=0.3.2",
+  "indic_transliteration>=2.5.0",
   "regex",
   "pandas",
   "bs4",
@@ -45,8 +45,8 @@ extras = [
   "doc_curation",
 ]
 all = [
-  "curation_utils>=0.3.1",
-  "indic_transliteration>=2.3.108",
+  "curation_utils>=0.3.2",
+  "indic_transliteration>=2.5.0",
   "regex",
   "pandas",
   "bs4",

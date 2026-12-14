@@ -16,8 +16,8 @@ include = ["/src/**/*", "/Cargo.toml", "/README.md", "/LICENSE*"]
 members = ["python"]
 
 [dependencies]
-curation_utils = "0.2"
-sanscript = "0.2"
+curation_utils = "0.2.1"
+sanscript = "0.3"
 vidyut-lipi = "0.2"
 regex = "1"
 fancy-regex = "0.14"
