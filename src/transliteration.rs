@@ -77,6 +77,9 @@ pub fn transliterate(text: &str, from: &str, to: &str) -> Result<String> {
   // Route through Devanagari (sanscript crate where covered, else vidyut).
   let deva = if from_l == "devanagari" {
     text.to_string()
+  } else if from_l == "tamil" {
+    sanscript::tamil::transliterate_tamil(text, "devanagari")
+      .map_err(MdError::msg)?
   } else if let Some(f) = sanscript_scheme(&from_l) {
     sanscript::transliterate(text, f, sanscript::Scheme::Devanagari)
   } else {

@@ -1,7 +1,6 @@
 editdistance
 scipy
 lxml
-aksharamukha
 requests
 roman
 wordcloud

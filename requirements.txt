@@ -1,5 +1,5 @@
 curation_utils>=0.3.2
-indic_transliteration>=2.5.0
+indic_transliteration>=2.7.0
 regex
 pandas
 bs4
