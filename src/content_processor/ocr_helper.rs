@@ -2734,8 +2734,42 @@ fn stutter_2x_re() -> FancyRegex {
 }
 fn stutter_phrase_re() -> FancyRegex {
   fancy(
-    r"((?:[A-Za-z\u0900-\u097F(\[][A-Za-z0-9'\u0900-\u097F()\[\],;:\-]*[ \t]+){2,}[A-Za-z\u0900-\u097F(\[][A-Za-z0-9'\u0900-\u097F()\[\],;:\-]*)(?:[ \t]*\n?[ \t]*\1){1,}",
+    r"((?:[A-Za-z\u0900-\u097F(\[][A-Za-z0-9'\u0900-\u097F()\[\],;:\-]*[ \t]+){2,24}[A-Za-z\u0900-\u097F(\[][A-Za-z0-9'\u0900-\u097F()\[\],;:\-]*)(?:[ \t]*\n?[ \t]*\1){1,}",
   )
+}
+
+fn fancy_replace_group1_safe(text: &str, re: &FancyRegex) -> String {
+  let mut out = String::with_capacity(text.len());
+  let mut last = 0usize;
+  let mut pos = 0usize;
+  while pos <= text.len() {
+    match re.find_from_pos(text, pos) {
+      Ok(Some(m)) => {
+        if let Ok(Some(caps)) = re.captures_from_pos(text, m.start()) {
+          if let Some(g1) = caps.get(1) {
+            out.push_str(&text[last..m.start()]);
+            out.push_str(g1.as_str());
+            last = m.end();
+          }
+        }
+        pos = if m.end() > m.start() {
+          m.end()
+        } else {
+          m.end() + text[m.end()..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)
+        };
+      }
+      Err(_) => {
+        // Advance past this starting position on BacktrackLimitExceeded rather than panicking.
+        if pos >= text.len() {
+          break;
+        }
+        pos += text[pos..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+      }
+      Ok(None) => break,
+    }
+  }
+  out.push_str(&text[last..]);
+  out
 }
 fn broken_deva_conjunct_re() -> FancyRegex {
   fancy(
@@ -2816,23 +2850,34 @@ pub fn clean_faux_bold_stuttering(text: &str, fix_deva_wraps: bool) -> String {
     body = broken_deva_conjunct_re().replace_all(&body, "").into_owned();
     body = broken_deva_matra_re().replace_all(&body, "").into_owned();
   }
-  loop {
-    let prev = body.clone();
-    body = stutter_punct_re().replace_all(&body, "$1").into_owned();
-    body = stutter_phrase_re().replace_all(&body, "$1").into_owned();
-    body = stutter_3x_re().replace_all(&body, "$1").into_owned();
-    body = fancy_replace_with(&body, r"(?<![A-Za-z0-9\u0900-\u097F])([A-Za-z\u0900-\u097F][A-Za-z0-9'\u0900-\u097F-]{2,})[ \t]*\n[ \t]*\1(?![A-Za-z0-9\u0900-\u097F])", &|caps| {
-      let g1 = caps.get(1).unwrap().as_str();
-      if SANSKRIT_VIPSA_TOKENS.contains(&g1) {
-        caps.get(0).unwrap().as_str().to_string()
-      } else {
-        g1.to_string()
+  let p_re = stutter_punct_re();
+  let ph_re = stutter_phrase_re();
+  let r3_re = stutter_3x_re();
+  body = body
+    .split("\n\n")
+    .map(|para| {
+      let mut p = para.to_string();
+      loop {
+        let prev = p.clone();
+        p = fancy_replace_group1_safe(&p, &p_re);
+        p = fancy_replace_group1_safe(&p, &ph_re);
+        p = fancy_replace_group1_safe(&p, &r3_re);
+        p = fancy_replace_with(&p, r"(?<![A-Za-z0-9\u0900-\u097F])([A-Za-z\u0900-\u097F][A-Za-z0-9'\u0900-\u097F-]{2,})[ \t]*\n[ \t]*\1(?![A-Za-z0-9\u0900-\u097F])", &|caps| {
+          let g1 = caps.get(1).unwrap().as_str();
+          if SANSKRIT_VIPSA_TOKENS.contains(&g1) {
+            caps.get(0).unwrap().as_str().to_string()
+          } else {
+            g1.to_string()
+          }
+        });
+        if p == prev {
+          break;
+        }
       }
-    });
-    if body == prev {
-      break;
-    }
-  }
+      p
+    })
+    .collect::<Vec<_>>()
+    .join("\n\n");
   format!("{fm}{body}")
 }
 
@@ -4830,6 +4875,10 @@ mod tests {
     let para = "आभारनिवेदनम्\n\nसर्वप्रथमं नमः।\nराघवन्\nसुनिल् फलम्\n११\n";
     assert!(!detect_faux_bold_stuttering(para).has_stuttering);
     assert_eq!(clean_faux_bold_stuttering(para, true), para);
+
+    let big_para = "श्रीसीताराम-परिचयः। ".repeat(600);
+    let big_cleaned = clean_faux_bold_stuttering(&big_para, true);
+    assert!(big_cleaned.contains("श्रीसीताराम-परिचयः।"));
   }
 
   #[test]
