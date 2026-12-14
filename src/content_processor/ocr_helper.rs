@@ -1577,13 +1577,32 @@ fn collect_page_marker_issues(text: &str, expected_pages: Option<&[String]>) -> 
     }
   }
 
-  let unspaced_re = fancy(&format!(r"\S*({})\S*", page_marker_pattern()));
+  // An "unspaced" marker is a page marker sharing its whitespace-delimited
+  // token with other characters (e.g. `Text[[P12]]:`, `[[P10]]Text`).
+  // Anchor on the marker matches themselves and expand to the surrounding
+  // token instead of searching with `\S*(marker)\S*`: the fancy-regex
+  // backtracking search stalls catastrophically on large texts (observed
+  // >420 KB of Devanagari prose), whereas marker-anchored expansion is
+  // linear and skips marker-free texts entirely via the `[[P` pre-check.
   let mut unspaced_page_markers: Vec<String> = Vec::new();
-  for m in unspaced_re.find_iter(text).flatten() {
-    if let Ok(Some(caps)) = unspaced_re.captures_from_pos(text, m.start()) {
-      let g1 = caps.get(1).map(|g| g.as_str().to_string()).unwrap_or_default();
-      if m.as_str() != g1 {
-        unspaced_page_markers.push(m.as_str().to_string());
+  if text.contains("[[P") {
+    let marker_re = page_marker_re();
+    let mut last_token_end: Option<usize> = None;
+    for m in marker_re.find_iter(text).flatten() {
+      let token_start = match text[..m.start()].rfind(char::is_whitespace) {
+        Some(i) => i + text[i..].chars().next().map_or(1, char::len_utf8),
+        None => 0,
+      };
+      if last_token_end.is_some_and(|end| token_start < end) {
+        continue; // same token as the previous marker: already reported
+      }
+      let token_end = match text[m.end()..].find(char::is_whitespace) {
+        Some(i) => m.end() + i,
+        None => text.len(),
+      };
+      last_token_end = Some(token_end);
+      if token_start != m.start() || token_end != m.end() {
+        unspaced_page_markers.push(text[token_start..token_end].to_string());
       }
     }
   }
@@ -4401,6 +4420,27 @@ mod tests {
     );
     assert!(ignored.ok);
     assert_eq!(ignored.unspaced_page_markers, strs(&["[[P10]]Text."]));
+  }
+
+  #[test]
+  fn validate_large_text_unspaced_scan_is_linear() {
+    // Regression: the old `\S*(marker)\S*` fancy-regex search stalled on
+    // texts larger than ~420 KB. A large marker-free text and a large text
+    // with properly spaced markers must both validate promptly.
+    let chunk = "यह धर्मस्य लक्षणं वाक्यम् अस्ति। ".repeat(20);
+    let no_markers = chunk.repeat(400); // ~272K chars / ~800 KB, no [[P..]] markers
+    let report = validate_proofread_markdown(&no_markers, &Default::default());
+    assert_eq!(report.unspaced_page_markers, Vec::<String>::new());
+    assert_eq!(report.found_pages, Vec::<String>::new());
+
+    let spaced = chunk.repeat(400) + "[[P1]] अन्ते।";
+    let report = validate_proofread_markdown(&spaced, &Default::default());
+    assert_eq!(report.found_pages, strs(&["1"]));
+    assert_eq!(report.unspaced_page_markers, Vec::<String>::new());
+
+    let unspaced = chunk.repeat(400) + "शब्दम्[[P1]]तुरन्तम्";
+    let report = validate_proofread_markdown(&unspaced, &Default::default());
+    assert_eq!(report.unspaced_page_markers, strs(&["शब्दम्[[P1]]तुरन्तम्"]));
   }
 
   #[test]
