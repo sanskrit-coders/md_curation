@@ -5694,6 +5694,174 @@ fn ch_reorder_cluster_details_before_anchor(
   conv(md_curation::content_processor::commentary::helper::reorder_cluster_details_before_anchor(body_text, &title_refs, anchor_title, cluster_boundary_prefix, wrapper_title))
 }
 
+// ---------- commentary.recension_aligner bindings ----------
+
+#[pyfunction]
+fn recension_transliterate_preserving_urls(text: &str, from_scheme: &str, to_scheme: &str) -> PyResult<String> {
+  conv(md_curation::content_processor::commentary::recension_aligner::transliterate_preserving_urls(text, from_scheme, to_scheme))
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+  src_dir,
+  target_dir,
+  parva_num=1,
+  summary_title="BM Ramesh",
+  saara_source_title="ಸಾರ",
+  saara_dest_title="BM Ramesh - सारः",
+  samapti_source_title="ಸಮಾಪ್ತಿ",
+  samapti_dest_title="BM Ramesh (समाप्तिः)",
+  skip_source_titles=None,
+  fn_prefix_base="bmr",
+  source_script="kannada",
+  dest_script="devanagari",
+  dry_run=false,
+))]
+#[allow(clippy::too_many_arguments)]
+fn recension_merge_bilingual_quote_parva(
+  py: Python<'_>,
+  src_dir: &str,
+  target_dir: &str,
+  parva_num: usize,
+  summary_title: &str,
+  saara_source_title: &str,
+  saara_dest_title: &str,
+  samapti_source_title: &str,
+  samapti_dest_title: &str,
+  skip_source_titles: Option<Vec<String>>,
+  fn_prefix_base: &str,
+  source_script: &str,
+  dest_script: &str,
+  dry_run: bool,
+) -> PyResult<Py<PyDict>> {
+  let cfg = md_curation::content_processor::commentary::recension_aligner::BilingualQuoteMergeConfig {
+    summary_title: summary_title.to_string(),
+    saara_source_title: saara_source_title.to_string(),
+    saara_dest_title: saara_dest_title.to_string(),
+    samapti_source_title: samapti_source_title.to_string(),
+    samapti_dest_title: samapti_dest_title.to_string(),
+    skip_source_titles: skip_source_titles.unwrap_or_else(|| vec!["ಪ್ರವೇಶ".to_string()]),
+    fn_prefix_base: fn_prefix_base.to_string(),
+    source_script: source_script.to_string(),
+    dest_script: dest_script.to_string(),
+    dry_run,
+  };
+  let st = conv(md_curation::content_processor::commentary::recension_aligner::merge_bilingual_quote_parva(
+    std::path::Path::new(src_dir),
+    std::path::Path::new(target_dir),
+    parva_num,
+    &cfg,
+  ))?;
+  let d = PyDict::new(py);
+  d.set_item("src_chapters", st.src_chapters)?;
+  d.set_item("tgt_files", st.tgt_files)?;
+  d.set_item("src_units", st.src_units)?;
+  d.set_item("matched_units", st.matched_units)?;
+  d.set_item("skipped_units", st.skipped_units)?;
+  d.set_item("files_updated", st.files_updated)?;
+  Ok(d.unbind())
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+  src_root,
+  target_root,
+  summary_title="BM Ramesh",
+  saara_source_title="ಸಾರ",
+  saara_dest_title="BM Ramesh - सारः",
+  samapti_source_title="ಸಮಾಪ್ತಿ",
+  samapti_dest_title="BM Ramesh (समाप्तिः)",
+  skip_source_titles=None,
+  fn_prefix_base="bmr",
+  source_script="kannada",
+  dest_script="devanagari",
+  dry_run=false,
+))]
+#[allow(clippy::too_many_arguments)]
+fn recension_merge_bilingual_quote_tree(
+  py: Python<'_>,
+  src_root: &str,
+  target_root: &str,
+  summary_title: &str,
+  saara_source_title: &str,
+  saara_dest_title: &str,
+  samapti_source_title: &str,
+  samapti_dest_title: &str,
+  skip_source_titles: Option<Vec<String>>,
+  fn_prefix_base: &str,
+  source_script: &str,
+  dest_script: &str,
+  dry_run: bool,
+) -> PyResult<Py<PyDict>> {
+  let cfg = md_curation::content_processor::commentary::recension_aligner::BilingualQuoteMergeConfig {
+    summary_title: summary_title.to_string(),
+    saara_source_title: saara_source_title.to_string(),
+    saara_dest_title: saara_dest_title.to_string(),
+    samapti_source_title: samapti_source_title.to_string(),
+    samapti_dest_title: samapti_dest_title.to_string(),
+    skip_source_titles: skip_source_titles.unwrap_or_else(|| vec!["ಪ್ರವೇಶ".to_string()]),
+    fn_prefix_base: fn_prefix_base.to_string(),
+    source_script: source_script.to_string(),
+    dest_script: dest_script.to_string(),
+    dry_run,
+  };
+  let st = conv(md_curation::content_processor::commentary::recension_aligner::merge_bilingual_quote_tree(
+    std::path::Path::new(src_root),
+    std::path::Path::new(target_root),
+    &cfg,
+  ))?;
+  let d = PyDict::new(py);
+  d.set_item("src_chapters", st.src_chapters)?;
+  d.set_item("tgt_files", st.tgt_files)?;
+  d.set_item("src_units", st.src_units)?;
+  d.set_item("matched_units", st.matched_units)?;
+  d.set_item("skipped_units", st.skipped_units)?;
+  d.set_item("files_updated", st.files_updated)?;
+  Ok(d.unbind())
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+  sarva_dir,
+  comm_dir,
+  mula_alt_title="मूलम् (नील-कण्ठ-पाठः)",
+  extra_vp_title="विश्वास-प्रस्तुतिः - अधिकः पाठः (नील-कण्ठ-पाठः)",
+  comm_title="नील-कण्ठ–चतुर्-धरः",
+  wrapper_title="सर्वाष् टीकाः",
+  dry_run=false,
+))]
+#[allow(clippy::too_many_arguments)]
+fn recension_merge_mula_commentary_dir(
+  py: Python<'_>,
+  sarva_dir: &str,
+  comm_dir: &str,
+  mula_alt_title: &str,
+  extra_vp_title: &str,
+  comm_title: &str,
+  wrapper_title: &str,
+  dry_run: bool,
+) -> PyResult<Py<PyDict>> {
+  let cfg = md_curation::content_processor::commentary::recension_aligner::MulaCommentaryMergeConfig {
+    mula_alt_title: mula_alt_title.to_string(),
+    extra_vp_title: extra_vp_title.to_string(),
+    comm_title: comm_title.to_string(),
+    wrapper_title: wrapper_title.to_string(),
+    dry_run,
+  };
+  let st = conv(md_curation::content_processor::commentary::recension_aligner::merge_mula_commentary_dir(
+    std::path::Path::new(sarva_dir),
+    std::path::Path::new(comm_dir),
+    &cfg,
+  ))?;
+  let d = PyDict::new(py);
+  d.set_item("files_processed", st.files_processed)?;
+  d.set_item("comm_units", st.comm_units)?;
+  d.set_item("comm_matched", st.comm_matched)?;
+  d.set_item("mula_diffs", st.mula_diffs)?;
+  d.set_item("extra_clusters", st.extra_clusters)?;
+  Ok(d.unbind())
+}
+
 // ---------- include.seeker bindings ----------
 
 type AttrsPy = Vec<(String, Option<String>, String)>;
@@ -7967,6 +8135,10 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
   m.add_function(wrap_pyfunction!(ch_move_detail_to_matching_file, m)?)?;
   m.add_function(wrap_pyfunction!(ch_upsert_detail_before_anchor, m)?)?;
   m.add_function(wrap_pyfunction!(ch_reorder_cluster_details_before_anchor, m)?)?;
+  m.add_function(wrap_pyfunction!(recension_transliterate_preserving_urls, m)?)?;
+  m.add_function(wrap_pyfunction!(recension_merge_bilingual_quote_parva, m)?)?;
+  m.add_function(wrap_pyfunction!(recension_merge_bilingual_quote_tree, m)?)?;
+  m.add_function(wrap_pyfunction!(recension_merge_mula_commentary_dir, m)?)?;
   // include.seeker + maker
   m.add_function(wrap_pyfunction!(inc_get_code_spans, m)?)?;
   m.add_function(wrap_pyfunction!(inc_parse_open_tag_attrs, m)?)?;

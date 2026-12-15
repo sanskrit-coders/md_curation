@@ -749,3 +749,162 @@ pub fn pos_in_spans(spans: &[(usize, usize)], pos: usize) -> bool {
 fn _patterns_ref() -> &'static str {
   patterns::ALL_DIGITS
 }
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FastDetailBlock {
+  pub start: usize,
+  pub end: usize,
+  pub title: String,
+  pub body_start: usize,
+  pub body_end: usize,
+}
+
+fn starts_with_ignore_ascii(haystack: &[u8], needle: &[u8]) -> bool {
+  haystack.len() >= needle.len() && haystack[..needle.len()].eq_ignore_ascii_case(needle)
+}
+
+fn find_js_include_div_spans_fast(s: &str) -> Vec<(usize, usize)> {
+  let mut spans = Vec::new();
+  let bytes = s.as_bytes();
+  let mut pos = 0usize;
+  let mut depth = 0usize;
+  let mut start = 0usize;
+  while pos < bytes.len() {
+    let Some(rel) = s[pos..].find('<') else { break };
+    let i = pos + rel;
+    let rest_b = &bytes[i..];
+    if starts_with_ignore_ascii(rest_b, b"<div")
+      && rest_b.get(4).map_or(true, |&c| c == b'>' || c.is_ascii_whitespace())
+    {
+      if let Some(gt) = s[i..].find('>') {
+        let tag = &s[i..i + gt + 1];
+        if depth == 0 {
+          if js_include_class_re().is_match(tag) {
+            depth = 1;
+            start = i;
+          }
+        } else {
+          depth += 1;
+        }
+        pos = i + gt + 1;
+        continue;
+      }
+    } else if starts_with_ignore_ascii(rest_b, b"</div")
+      && rest_b.get(5).map_or(true, |&c| c == b'>' || c.is_ascii_whitespace())
+    {
+      if let Some(gt) = s[i..].find('>') {
+        if depth > 0 {
+          depth -= 1;
+          if depth == 0 {
+            spans.push((start, i + gt + 1));
+          }
+        }
+        pos = i + gt + 1;
+        continue;
+      }
+    }
+    pos = i + 1;
+  }
+  spans
+}
+
+/// Fast byte-offset scanner for top-level `<details>` blocks and gaps.
+/// Avoids `CharMap` and `fancy_regex` overhead on large multi-MB corpora.
+pub fn fast_top_level_details(s: &str, skip_js_includes: bool) -> Vec<(Option<FastDetailBlock>, usize, usize)> {
+  let inc_spans = if skip_js_includes {
+    find_js_include_div_spans_fast(s)
+  } else {
+    Vec::new()
+  };
+  let bytes = s.as_bytes();
+  let mut inc_idx = 0usize;
+  let mut blocks: Vec<FastDetailBlock> = Vec::new();
+  let mut stack: Vec<(usize, usize)> = Vec::new();
+  let mut pos = 0usize;
+
+  while pos < s.len() {
+    let Some(rel) = s[pos..].find('<') else { break };
+    let i = pos + rel;
+    while inc_idx < inc_spans.len() && inc_spans[inc_idx].1 <= i {
+      inc_idx += 1;
+    }
+    if inc_idx < inc_spans.len() && inc_spans[inc_idx].0 <= i && i < inc_spans[inc_idx].1 {
+      pos = inc_spans[inc_idx].1;
+      continue;
+    }
+    let rest_b = &bytes[i..];
+    if starts_with_ignore_ascii(rest_b, b"<details")
+      && rest_b.get(8).map_or(false, |&c| c == b'>' || c.is_ascii_whitespace())
+    {
+      if let Some(gt) = s[i..].find('>') {
+        stack.push((i, i + gt + 1));
+        pos = i + gt + 1;
+        continue;
+      }
+    } else if starts_with_ignore_ascii(rest_b, b"</details")
+      && rest_b.get(9).map_or(false, |&c| c == b'>' || c.is_ascii_whitespace())
+    {
+      if let Some(gt) = s[i..].find('>') {
+        if let Some((b_start, open_end)) = stack.pop() {
+          if stack.is_empty() {
+            let inner = &s[open_end..i];
+            let mut title = String::new();
+            let mut body_start = open_end;
+            if let Some(s_off) = inner.find("<summary") {
+              if let Some(s_gt) = inner[s_off..].find('>') {
+                let t_start = s_off + s_gt + 1;
+                if let Some(s_end) = inner[t_start..].find("</summary>") {
+                  title = inner[t_start..t_start + s_end].trim().to_string();
+                  body_start = open_end + t_start + s_end + "</summary>".len();
+                }
+              }
+            }
+            blocks.push(FastDetailBlock {
+              start: b_start,
+              end: i + gt + 1,
+              title,
+              body_start,
+              body_end: i,
+            });
+          }
+        }
+        pos = i + gt + 1;
+        continue;
+      }
+    }
+    pos = i + 1;
+  }
+
+  let mut out = Vec::new();
+  let mut cur = 0usize;
+  for b in blocks {
+    if b.start > cur {
+      out.push((None, cur, b.start));
+    }
+    let (bs, be) = (b.start, b.end);
+    out.push((Some(b), bs, be));
+    cur = be;
+  }
+  if cur < s.len() {
+    out.push((None, cur, s.len()));
+  }
+  out
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+
+  #[test]
+  fn test_fast_top_level_details_skips_js_include_and_nested() {
+    let md = "intro\n\n<div class=\"js_include\" title=\"विश्वास-प्रस्तुतिः\">\n<details open><summary><h2>विश्वास-प्रस्तुतिः</h2></summary>\nधर्मक्षेत्रे\n</details>\n</div>\n\n<details><summary>सर्वाष् टीकाः</summary>\n<details><summary>मूलम्</summary>\nअत्र\n</details>\n</details>\n";
+    let segs = fast_top_level_details(md, true);
+    assert_eq!(segs.len(), 3);
+    assert!(segs[0].0.is_none());
+    assert!(md[segs[0].1..segs[0].2].contains("js_include"));
+    let blk = segs[1].0.as_ref().unwrap();
+    assert_eq!(blk.title, "सर्वाष् टीकाः");
+    assert!(md[blk.body_start..blk.body_end].contains("<summary>मूलम्</summary>"));
+    assert!(segs[2].0.is_none());
+  }
+}
