@@ -1523,10 +1523,38 @@ struct PageIssues {
 fn collect_page_marker_issues(text: &str, expected_pages: Option<&[String]>) -> PageIssues {
   let marker_re = page_marker_re();
   let mut found_ids: Vec<String> = Vec::new();
-  for m in marker_re.find_iter(text).flatten() {
-    if let Ok(Some(caps)) = marker_re.captures_from_pos(text, m.start()) {
-      if let Some(g) = caps.get(1) {
-        found_ids.push(g.as_str().to_string());
+  // Literal pre-check: the marker pattern requires "[[P"; skipping the
+  // fancy-regex scan on marker-free texts avoids a >1MB-input backtracking
+  // blowup in fancy-regex (observed hang at >= 1,000,000 chars).
+  if !text.contains("[[P") {
+    return PageIssues {
+      found_pages: Vec::new(),
+      missing_pages: match expected_pages {
+        Some(expected) => expected.iter().cloned().collect(),
+        None => Vec::new(),
+      },
+      duplicate_pages: Vec::new(),
+      out_of_order_pages: Vec::new(),
+      unspaced_page_markers: Vec::new(),
+    };
+  }
+  // Anchor on literal "[[P" occurrences instead of a whole-text fancy
+  // find_iter: the latter hangs at >= 1MB input even when the only "[[P"
+  // hits are editorial corrections like [[Poller|Potter]].
+  let mut found_spans: Vec<(usize, usize)> = Vec::new();
+  for (pos, _) in text.match_indices("[[P") {
+    if let Ok(Some(caps)) = marker_re.captures_from_pos(text, pos) {
+      // captures_from_pos searches forward; only accept a match anchored
+      // exactly at this "[[P" occurrence (e.g. reject [[Prefect|Perfect]]
+      // in favour of the following genuine [[P11]] marker).
+      match caps.get(0) {
+        Some(m) if m.start() == pos => {
+          if let Some(g) = caps.get(1) {
+            found_ids.push(g.as_str().to_string());
+          }
+          found_spans.push((m.start(), m.end()));
+        }
+        _ => {}
       }
     }
   }
@@ -1586,22 +1614,21 @@ fn collect_page_marker_issues(text: &str, expected_pages: Option<&[String]>) -> 
   // linear and skips marker-free texts entirely via the `[[P` pre-check.
   let mut unspaced_page_markers: Vec<String> = Vec::new();
   if text.contains("[[P") {
-    let marker_re = page_marker_re();
     let mut last_token_end: Option<usize> = None;
-    for m in marker_re.find_iter(text).flatten() {
-      let token_start = match text[..m.start()].rfind(char::is_whitespace) {
+    for &(m_start, m_end) in &found_spans {
+      let token_start = match text[..m_start].rfind(char::is_whitespace) {
         Some(i) => i + text[i..].chars().next().map_or(1, char::len_utf8),
         None => 0,
       };
       if last_token_end.is_some_and(|end| token_start < end) {
         continue; // same token as the previous marker: already reported
       }
-      let token_end = match text[m.end()..].find(char::is_whitespace) {
-        Some(i) => m.end() + i,
+      let token_end = match text[m_end..].find(char::is_whitespace) {
+        Some(i) => m_end + i,
         None => text.len(),
       };
       last_token_end = Some(token_end);
-      if token_start != m.start() || token_end != m.end() {
+      if token_start != m_start || token_end != m_end {
         unspaced_page_markers.push(text[token_start..token_end].to_string());
       }
     }
@@ -1620,11 +1647,14 @@ struct FootnoteIssues {
 }
 
 fn collect_footnote_issues(text: &str) -> FootnoteIssues {
-  let refs: Vec<String> = fancy(r"\[\^([^\]\n]+)\](?!:)")
+  // Literal pre-checks: fancy scans are catastrophically slow on
+  // >= 1MB marker-free texts; both patterns require "[^" literally.
+  let has_fn = text.contains("[^");
+  let refs: Vec<String> = if has_fn { fancy(r"\[\^([^\]\n]+)\](?!:)")
     .captures_iter(text)
     .flatten()
     .filter_map(|caps| caps.get(1).map(|g| g.as_str().to_string()))
-    .collect();
+    .collect() } else { Vec::new() };
   let defs: Vec<String> = plain(r"(?m)^\[\^([^\]\n]+)\]:")
     .captures_iter(text)
     .filter_map(|caps| caps.get(1).map(|g| g.as_str().to_string()))
@@ -1638,11 +1668,11 @@ fn collect_footnote_issues(text: &str) -> FootnoteIssues {
     }
     seen_defs.insert(fid.clone());
   }
-  let duplicate_fn_prefixes: Vec<String> = fancy(r"(?m)^\[\^\d+_(\d+)\]:\s*\1\b\.?")
+  let duplicate_fn_prefixes: Vec<String> = if has_fn { fancy(r"(?m)^\[\^\d+_(\d+)\]:\s*\1\b\.?")
     .captures_iter(text)
     .flatten()
     .filter_map(|caps| caps.get(1).map(|g| g.as_str().to_string()))
-    .collect();
+    .collect() } else { Vec::new() };
   let mut missing_defs: Vec<String> = ref_set.difference(&seen_defs).cloned().collect();
   missing_defs.sort();
   let mut orphan_defs: Vec<String> = seen_defs.difference(&ref_set).cloned().collect();
@@ -1765,6 +1795,9 @@ fn collect_editorial_bracket_issues(text: &str) -> BracketIssues {
 }
 
 fn strip_balanced_editorial_tokens(line: &str) -> String {
+  if !line.contains("[[") {
+    return line.to_string();
+  }
   let re = fancy(r"\[\[(?:(?!\[\[|\]\]).)*\]\]");
   let mut cleaned = line.to_string();
   loop {
@@ -1860,9 +1893,17 @@ fn count_effective_asterisks(para: &str) -> usize {
   if fullmatch_plain(&plain(r"\s*(?:\*\s*){3,}"), para) {
     return 0;
   }
-  let mut resolved = editorial_old_pattern_re().replace_all(para, "$1").into_owned();
+  let mut resolved = if para.contains("[[") {
+    editorial_old_pattern_re().replace_all(para, "$1").into_owned()
+  } else {
+    para.to_string()
+  };
   resolved = plain_sub(&resolved, r"\[\^\*[^\]\s]*\]", "");
-  resolved = inline_code_re().replace_all(&resolved, "").into_owned();
+  resolved = if resolved.contains('`') {
+    inline_code_re().replace_all(&resolved, "").into_owned()
+  } else {
+    resolved
+  };
   resolved = plain_sub(&resolved, r"<[^>]+>", "");
   resolved.replace("\\*", "").matches('*').count()
 }
@@ -1887,11 +1928,13 @@ pub fn validate_proofread_markdown(text: &str, opts: &ValidateOptions) -> Proofr
   let flags_pat = format!(
     r"\[\[(?!(?:P(?:{PAGE_ID_CORE_PATTERN})\]\]|(?:CONT|CONT_HYPH|FN_CONT)\b))[^\]]+\]\]"
   );
-  let flags: Vec<String> = fancy(&flags_pat)
+  // Literal pre-check: the flags pattern requires "[[" literally; the
+  // fancy scan hangs on >= 1MB texts without it (see page-marker guard).
+  let flags: Vec<String> = if body.contains("[[") { fancy(&flags_pat)
     .find_iter(&body)
     .flatten()
     .map(|m| m.as_str().to_string())
-    .collect();
+    .collect() } else { Vec::new() };
 
   let ignored: HashSet<String> =
     opts.ignore_html_tags.iter().map(|t| t.to_lowercase()).collect();
