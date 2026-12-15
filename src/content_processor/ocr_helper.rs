@@ -2734,8 +2734,82 @@ fn stutter_2x_re() -> FancyRegex {
 }
 fn stutter_phrase_re() -> FancyRegex {
   fancy(
-    r"((?:[A-Za-z\u0900-\u097F(\[][A-Za-z0-9'\u0900-\u097F()\[\],;:\-]*[ \t]+){2,24}[A-Za-z\u0900-\u097F(\[][A-Za-z0-9'\u0900-\u097F()\[\],;:\-]*)(?:[ \t]*\n?[ \t]*\1){1,}",
+    r"(?<![A-Za-z0-9\u0900-\u097F(\[])((?:[A-Za-z\u0900-\u097F(\[][A-Za-z0-9'\u0900-\u097F()\[\],;:\-]*[ \t]+){2,24}[A-Za-z\u0900-\u097F(\[][A-Za-z0-9'\u0900-\u097F()\[\],;:\-]*)(?:[ \t]*\n?[ \t]*\1){1,}",
   )
+}
+
+/// Split `body` into paragraphs (`\n\n`) and further slice huge single
+/// paragraphs (e.g. raw `.pdf.txt` files lacking blank lines) into line
+/// windows `(window_text, owned_prefix_bytes)` with a 3-line lookahead tail so
+/// `fancy_regex` never spends quadratic time backtracking and matches starting
+/// in the owned prefix are counted exactly once.
+fn chunk_for_stutter_scan(body: &str, max_lines: usize, overlap: usize) -> Vec<(String, usize)> {
+  let mut chunks = Vec::new();
+  for para in body.split("\n\n") {
+    if para.is_empty() {
+      continue;
+    }
+    let lines: Vec<&str> = para.split('\n').collect();
+    if lines.len() <= max_lines && para.len() <= 4096 {
+      chunks.push((para.to_string(), para.len()));
+    } else {
+      let step = max_lines.saturating_sub(overlap).max(1);
+      let mut i = 0;
+      while i < lines.len() {
+        let end = (i + max_lines).min(lines.len());
+        let window = lines[i..end].join("\n");
+        let owned_len = if end == lines.len() {
+          window.len()
+        } else {
+          lines[i..(i + step).min(end)].join("\n").len() + 1
+        };
+        chunks.push((window, owned_len));
+        if end == lines.len() {
+          break;
+        }
+        i += step;
+      }
+    }
+  }
+  chunks
+}
+
+fn fancy_find_owned_safe(
+  text: &str,
+  owned_len: usize,
+  re: &FancyRegex,
+  max_chars: Option<usize>,
+) -> Vec<String> {
+  let mut out = Vec::new();
+  let mut pos = 0usize;
+  let limit = owned_len.min(text.len());
+  while pos < limit {
+    match re.find_from_pos(text, pos) {
+      Ok(Some(m)) => {
+        if m.start() >= limit {
+          break;
+        }
+        let s = match max_chars {
+          Some(n) => char_slice(m.as_str(), 0, n),
+          None => m.as_str().to_string(),
+        };
+        out.push(s);
+        pos = if m.end() > m.start() {
+          m.end()
+        } else {
+          m.end() + text[m.end()..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)
+        };
+      }
+      Err(_) => {
+        if pos >= limit {
+          break;
+        }
+        pos += text[pos..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+      }
+      Ok(None) => break,
+    }
+  }
+  out
 }
 
 fn fancy_replace_group1_safe(text: &str, re: &FancyRegex) -> String {
@@ -2789,41 +2863,81 @@ pub fn detect_faux_bold_stuttering(text: &str) -> StutterReport {
     Ok(Some(m)) if m.start() == 0 => &text[m.end()..],
     _ => text,
   };
-  let punct_repeats: Vec<String> = stutter_punct_re()
-    .find_iter(body)
-    .flatten()
-    .map(|m| m.as_str().to_string())
-    .collect();
-  let mut token_repeats: Vec<String> = stutter_3x_re()
-    .find_iter(body)
-    .flatten()
-    .map(|m| m.as_str().to_string())
-    .collect();
+  let p_re = stutter_punct_re();
+  let r3_re = stutter_3x_re();
   let re2x = stutter_2x_re();
-  for m in re2x.find_iter(body).flatten() {
-    if let Ok(Some(caps)) = re2x.captures_from_pos(body, m.start()) {
-      let g1 = caps.get(1).map(|g| g.as_str()).unwrap_or("");
-      if !SANSKRIT_VIPSA_TOKENS.contains(&g1) {
-        token_repeats.push(m.as_str().to_string());
+  let ph_re = stutter_phrase_re();
+  let deva_res = [broken_deva_conjunct_re(), broken_deva_matra_re()];
+
+  let mut punct_repeats: Vec<String> = Vec::new();
+  let mut token_repeats: Vec<String> = Vec::new();
+  let mut phrase_repeats: Vec<String> = Vec::new();
+  let mut broken_deva_wraps: Vec<String> = Vec::new();
+
+  for (chunk, owned_len) in chunk_for_stutter_scan(body, 40, 5) {
+    let limit = owned_len.min(chunk.len());
+    punct_repeats.extend(fancy_find_owned_safe(&chunk, limit, &p_re, None));
+    token_repeats.extend(fancy_find_owned_safe(&chunk, limit, &r3_re, None));
+    let mut pos = 0usize;
+    while pos < limit {
+      match re2x.find_from_pos(&chunk, pos) {
+        Ok(Some(m)) => {
+          if m.start() >= limit {
+            break;
+          }
+          if let Ok(Some(caps)) = re2x.captures_from_pos(&chunk, m.start()) {
+            let g1 = caps.get(1).map(|g| g.as_str()).unwrap_or("");
+            if !SANSKRIT_VIPSA_TOKENS.contains(&g1) {
+              token_repeats.push(m.as_str().to_string());
+            }
+          }
+          pos = if m.end() > m.start() {
+            m.end()
+          } else {
+            m.end() + chunk[m.end()..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)
+          };
+        }
+        Err(_) => {
+          if pos >= limit {
+            break;
+          }
+          pos += chunk[pos..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+        }
+        Ok(None) => break,
       }
     }
-  }
-  let phrase_repeats: Vec<String> = stutter_phrase_re()
-    .find_iter(body)
-    .flatten()
-    .map(|m| char_slice(m.as_str(), 0, 120))
-    .collect();
-  let mut broken_deva_wraps: Vec<String> = Vec::new();
-  let body_len_c = char_len(body);
-  for re in [broken_deva_conjunct_re(), broken_deva_matra_re()] {
-    for m in re.find_iter(body).flatten() {
-      let s_c = byte_to_char(body, m.start());
-      let e_c = byte_to_char(body, m.end());
-      broken_deva_wraps.push(char_slice(
-        body,
-        s_c.saturating_sub(10),
-        (e_c + 10).min(body_len_c),
-      ));
+    phrase_repeats.extend(fancy_find_owned_safe(&chunk, limit, &ph_re, Some(120)));
+    let chunk_len_c = char_len(&chunk);
+    for re in &deva_res {
+      let mut dpos = 0usize;
+      while dpos < limit {
+        match re.find_from_pos(&chunk, dpos) {
+          Ok(Some(m)) => {
+            if m.start() >= limit {
+              break;
+            }
+            let s_c = byte_to_char(&chunk, m.start());
+            let e_c = byte_to_char(&chunk, m.end());
+            broken_deva_wraps.push(char_slice(
+              &chunk,
+              s_c.saturating_sub(10),
+              (e_c + 10).min(chunk_len_c),
+            ));
+            dpos = if m.end() > m.start() {
+              m.end()
+            } else {
+              m.end() + chunk[m.end()..].chars().next().map(|c| c.len_utf8()).unwrap_or(1)
+            };
+          }
+          Err(_) => {
+            if dpos >= limit {
+              break;
+            }
+            dpos += chunk[dpos..].chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+          }
+          Ok(None) => break,
+        }
+      }
     }
   }
   let has_stuttering = !punct_repeats.is_empty()
@@ -4879,6 +4993,11 @@ mod tests {
     let big_para = "श्रीसीताराम-परिचयः। ".repeat(600);
     let big_cleaned = clean_faux_bold_stuttering(&big_para, true);
     assert!(big_cleaned.contains("श्रीसीताराम-परिचयः।"));
+
+    let big_single_para: String = (0..1200)
+      .map(|i| format!("Line {i} तदत्राखिलं निरवशेषं स्थूलसूक्ष्मसाधारणं चराचरात्मकमिदं विश्वं कार्यात्मकम्।\n"))
+      .collect();
+    assert!(!detect_faux_bold_stuttering(&big_single_para).has_stuttering);
   }
 
   #[test]
