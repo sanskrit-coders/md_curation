@@ -5862,6 +5862,241 @@ fn recension_merge_mula_commentary_dir(
   Ok(d.unbind())
 }
 
+// ---------- commentary.printed_edition_aligner bindings ----------
+
+#[pyfunction]
+#[pyo3(signature = (
+  raw,
+  mula_stream,
+  cursor=0,
+  mula_window_back=550,
+  mula_window_fwd=2600,
+  pure_mula_threshold=0.45,
+  fused_prefix_threshold=0.48,
+))]
+#[allow(clippy::too_many_arguments)]
+fn printed_split_fused_mula_tika_line(
+  py: Python<'_>,
+  raw: &str,
+  mula_stream: &str,
+  cursor: usize,
+  mula_window_back: usize,
+  mula_window_fwd: usize,
+  pure_mula_threshold: f64,
+  fused_prefix_threshold: f64,
+) -> PyResult<Py<PyDict>> {
+  let cfg = md_curation::content_processor::commentary::printed_edition_aligner::PrintedEditionConfig {
+    mula_window_back,
+    mula_window_fwd,
+    pure_mula_threshold,
+    fused_prefix_threshold,
+    ..Default::default()
+  };
+  let res = md_curation::content_processor::commentary::printed_edition_aligner::split_fused_mula_tika_line(
+    raw,
+    mula_stream,
+    cursor,
+    &cfg,
+  );
+  let d = PyDict::new(py);
+  d.set_item("kind", res.kind.as_str())?;
+  d.set_item("mula_part", res.mula_part)?;
+  d.set_item("tika_part", res.tika_part)?;
+  d.set_item("new_cursor", res.new_cursor)?;
+  Ok(d.unbind())
+}
+
+#[pyfunction]
+fn printed_extract_pratika_signals(py: Python<'_>, seg_text: &str) -> PyResult<Py<PyDict>> {
+  let sig = md_curation::content_processor::commentary::printed_edition_aligner::extract_sanskrit_pratika_signals(seg_text);
+  let d = PyDict::new(py);
+  d.set_item("leadin_pratika_groups", sig.leadin_pratika_groups)?;
+  d.set_item("opening_pratika_groups", sig.opening_pratika_groups)?;
+  Ok(d.unbind())
+}
+
+#[pyfunction]
+fn printed_split_quote_safe_danda_segments(text: &str) -> Vec<String> {
+  md_curation::content_processor::commentary::printed_edition_aligner::split_quote_safe_danda_segments(text)
+}
+
+#[pyfunction]
+#[pyo3(signature = (page_lines, extra_footnote_pattern=None))]
+fn printed_separate_page_footnotes(
+  page_lines: Vec<(usize, String)>,
+  extra_footnote_pattern: Option<&str>,
+) -> PyResult<(Vec<(usize, String)>, Vec<(usize, String)>)> {
+  let extra_re = match extra_footnote_pattern {
+    Some(pat) if !pat.is_empty() => Some(
+      regex::Regex::new(pat).map_err(|e| PyValueError::new_err(format!("invalid extra_footnote_pattern: {e}")))?,
+    ),
+    _ => None,
+  };
+  Ok(md_curation::content_processor::commentary::printed_edition_aligner::separate_page_footnotes(
+    &page_lines,
+    extra_re.as_ref(),
+  ))
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+  source_text,
+  host_mulas,
+  header_pattern="",
+  start_line=1,
+  end_line=None,
+  skip_header_keywords=None,
+  max_page_num=2000,
+  mula_window_back=550,
+  mula_window_fwd=2600,
+  pure_mula_threshold=0.45,
+  fused_prefix_threshold=0.48,
+  strip_footnotes=true,
+  extra_footnote_pattern=None,
+))]
+#[allow(clippy::too_many_arguments)]
+fn printed_extract_edition_pages(
+  py: Python<'_>,
+  source_text: &str,
+  host_mulas: Vec<String>,
+  header_pattern: &str,
+  start_line: usize,
+  end_line: Option<usize>,
+  skip_header_keywords: Option<Vec<String>>,
+  max_page_num: usize,
+  mula_window_back: usize,
+  mula_window_fwd: usize,
+  pure_mula_threshold: f64,
+  fused_prefix_threshold: f64,
+  strip_footnotes: bool,
+  extra_footnote_pattern: Option<String>,
+) -> PyResult<Py<PyDict>> {
+  let mut cfg = md_curation::content_processor::commentary::printed_edition_aligner::PrintedEditionConfig {
+    header_pattern: header_pattern.to_string(),
+    max_page_num,
+    mula_window_back,
+    mula_window_fwd,
+    pure_mula_threshold,
+    fused_prefix_threshold,
+    strip_footnotes,
+    extra_footnote_pattern,
+    ..Default::default()
+  };
+  if let Some(kws) = skip_header_keywords {
+    cfg.skip_header_keywords = kws;
+  }
+  let ex = conv(
+    md_curation::content_processor::commentary::printed_edition_aligner::extract_printed_edition_pages(
+      source_text,
+      &host_mulas,
+      start_line,
+      end_line,
+      &cfg,
+    ),
+  )?;
+  let pages_py = PyList::empty(py);
+  for p in ex.pages {
+    let pd = PyDict::new(py);
+    pd.set_item("page_num", p.page_num)?;
+    pd.set_item("break_line", p.break_line)?;
+    pd.set_item("mula_cluster_lo", p.mula_cluster_lo)?;
+    pd.set_item("mula_cluster_hi", p.mula_cluster_hi)?;
+    pd.set_item("mula_cursor_after", p.mula_cursor_after)?;
+    pd.set_item("mula_lines", p.mula_lines)?;
+    pd.set_item("tika_lines", p.tika_lines)?;
+    pd.set_item("footnote_lines", p.footnote_lines)?;
+    pages_py.append(pd)?;
+  }
+  let d = PyDict::new(py);
+  d.set_item("pages", pages_py)?;
+  d.set_item("continuous_tika", ex.continuous_tika)?;
+  d.set_item("mula_cursor_final", ex.mula_cursor_final)?;
+  d.set_item("mula_stream_len", ex.mula_stream_len)?;
+  d.set_item("fused_split_count", ex.fused_split_count)?;
+  Ok(d.unbind())
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+  source_text,
+  host_mulas,
+  header_pattern="",
+  start_line=1,
+  end_line=None,
+  skip_header_keywords=None,
+  max_page_num=2000,
+  mula_window_back=550,
+  mula_window_fwd=2600,
+  pure_mula_threshold=0.45,
+  fused_prefix_threshold=0.48,
+  strip_footnotes=true,
+  extra_footnote_pattern=None,
+  pin_first_before=None,
+  pin_last_from=None,
+))]
+#[allow(clippy::too_many_arguments)]
+fn printed_align_edition_to_clusters(
+  py: Python<'_>,
+  source_text: &str,
+  host_mulas: Vec<String>,
+  header_pattern: &str,
+  start_line: usize,
+  end_line: Option<usize>,
+  skip_header_keywords: Option<Vec<String>>,
+  max_page_num: usize,
+  mula_window_back: usize,
+  mula_window_fwd: usize,
+  pure_mula_threshold: f64,
+  fused_prefix_threshold: f64,
+  strip_footnotes: bool,
+  extra_footnote_pattern: Option<String>,
+  pin_first_before: Option<&str>,
+  pin_last_from: Option<&str>,
+) -> PyResult<Py<PyDict>> {
+  let mut cfg = md_curation::content_processor::commentary::printed_edition_aligner::PrintedEditionConfig {
+    header_pattern: header_pattern.to_string(),
+    max_page_num,
+    mula_window_back,
+    mula_window_fwd,
+    pure_mula_threshold,
+    fused_prefix_threshold,
+    strip_footnotes,
+    extra_footnote_pattern,
+    ..Default::default()
+  };
+  if let Some(kws) = skip_header_keywords {
+    cfg.skip_header_keywords = kws;
+  }
+  let ex = conv(
+    md_curation::content_processor::commentary::printed_edition_aligner::extract_printed_edition_pages(
+      source_text,
+      &host_mulas,
+      start_line,
+      end_line,
+      &cfg,
+    ),
+  )?;
+  let al = md_curation::content_processor::commentary::printed_edition_aligner::align_printed_commentary_to_clusters(
+    &ex.pages,
+    &host_mulas,
+    pin_first_before,
+    pin_last_from,
+  );
+  let by_cl = PyDict::new(py);
+  for (cid, segs) in al.by_cluster {
+    by_cl.set_item(cid, segs)?;
+  }
+  let d = PyDict::new(py);
+  d.set_item("num_pages", ex.pages.len())?;
+  d.set_item("mula_cursor_final", ex.mula_cursor_final)?;
+  d.set_item("mula_stream_len", ex.mula_stream_len)?;
+  d.set_item("fused_split_count", ex.fused_split_count)?;
+  d.set_item("segments", al.segments)?;
+  d.set_item("assignments", al.assignments)?;
+  d.set_item("by_cluster", by_cl)?;
+  Ok(d.unbind())
+}
+
 // ---------- include.seeker bindings ----------
 
 type AttrsPy = Vec<(String, Option<String>, String)>;
@@ -8139,6 +8374,12 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
   m.add_function(wrap_pyfunction!(recension_merge_bilingual_quote_parva, m)?)?;
   m.add_function(wrap_pyfunction!(recension_merge_bilingual_quote_tree, m)?)?;
   m.add_function(wrap_pyfunction!(recension_merge_mula_commentary_dir, m)?)?;
+  m.add_function(wrap_pyfunction!(printed_split_fused_mula_tika_line, m)?)?;
+  m.add_function(wrap_pyfunction!(printed_extract_pratika_signals, m)?)?;
+  m.add_function(wrap_pyfunction!(printed_split_quote_safe_danda_segments, m)?)?;
+  m.add_function(wrap_pyfunction!(printed_separate_page_footnotes, m)?)?;
+  m.add_function(wrap_pyfunction!(printed_extract_edition_pages, m)?)?;
+  m.add_function(wrap_pyfunction!(printed_align_edition_to_clusters, m)?)?;
   // include.seeker + maker
   m.add_function(wrap_pyfunction!(inc_get_code_spans, m)?)?;
   m.add_function(wrap_pyfunction!(inc_parse_open_tag_attrs, m)?)?;

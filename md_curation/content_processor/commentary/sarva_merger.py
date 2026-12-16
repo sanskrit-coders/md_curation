@@ -3648,3 +3648,130 @@ def render_standalone_commentary_chapter(
   rendered = "\n\n".join(out_parts) + "\n"
   assert has_balanced_details(rendered), "Unbalanced <details> tags in render_standalone_commentary_chapter!"
   return rendered
+
+
+# ---------------------------------------------------------------------------
+# 12. Rust-backed Printed-Edition (Mūlam + Ṭīkā + Footnote) Extractor & Aligner
+# ---------------------------------------------------------------------------
+
+
+def split_fused_mula_tika_line(
+  raw: str,
+  mula_stream: str,
+  *,
+  cursor: int = 0,
+  mula_window_back: int = 550,
+  mula_window_fwd: int = 2600,
+  pure_mula_threshold: float = 0.45,
+  fused_prefix_threshold: float = 0.48,
+) -> Dict[str, object]:
+  """Classify/split an OCR line into ``MULA``, ``TIKA``, or ``FUSED`` via 1D max-prefix-sum (Rust core)."""
+  from md_curation import _core
+  return _core.printed_split_fused_mula_tika_line(
+    raw,
+    mula_stream,
+    cursor=cursor,
+    mula_window_back=mula_window_back,
+    mula_window_fwd=mula_window_fwd,
+    pure_mula_threshold=pure_mula_threshold,
+    fused_prefix_threshold=fused_prefix_threshold,
+  )
+
+
+def extract_sanskrit_pratika_signals(seg_text: str) -> Dict[str, List[List[str]]]:
+  """Extract sandhi-fused lead-in verb (``*माह``, ``*त्राह``, ``चोदयति``, …) and opening pratīka stems (Rust core)."""
+  from md_curation import _core
+  return _core.printed_extract_pratika_signals(seg_text)
+
+
+def split_quote_safe_danda_segments(text: str) -> List[str]:
+  """Split Sanskrit prose into quote- and parenthesis-safe daṇḍa segments (Rust core)."""
+  from md_curation import _core
+  return _core.printed_split_quote_safe_danda_segments(text)
+
+
+def separate_page_footnotes(
+  page_lines: Sequence[Tuple[int, str]],
+  *,
+  extra_footnote_pattern: Optional[str] = None,
+) -> Tuple[List[Tuple[int, str]], List[Tuple[int, str]]]:
+  """Separate bottom-of-page apparatus/citation footnotes while preserving hyphen-wrapped ṭīkā lines (Rust core)."""
+  from md_curation import _core
+  return _core.printed_separate_page_footnotes(
+    list(page_lines),
+    extra_footnote_pattern=extra_footnote_pattern,
+  )
+
+
+def extract_printed_edition_pages(
+  source_text: str,
+  host_mulas: Sequence[str],
+  *,
+  header_pattern: str = "",
+  start_line: int = 1,
+  end_line: Optional[int] = None,
+  skip_header_keywords: Optional[Sequence[str]] = None,
+  max_page_num: int = 2000,
+  mula_window_back: int = 550,
+  mula_window_fwd: int = 2600,
+  pure_mula_threshold: float = 0.45,
+  fused_prefix_threshold: float = 0.48,
+  strip_footnotes: bool = True,
+  extra_footnote_pattern: Optional[str] = None,
+) -> Dict[str, object]:
+  """Extract pages, printed Mūlam, Sanskrit Ṭīkā, and footnotes from an OCR'd printed edition (Rust core)."""
+  from md_curation import _core
+  return _core.printed_extract_edition_pages(
+    source_text,
+    list(host_mulas),
+    header_pattern=header_pattern,
+    start_line=start_line,
+    end_line=end_line,
+    skip_header_keywords=list(skip_header_keywords) if skip_header_keywords is not None else None,
+    max_page_num=max_page_num,
+    mula_window_back=mula_window_back,
+    mula_window_fwd=mula_window_fwd,
+    pure_mula_threshold=pure_mula_threshold,
+    fused_prefix_threshold=fused_prefix_threshold,
+    strip_footnotes=strip_footnotes,
+    extra_footnote_pattern=extra_footnote_pattern,
+  )
+
+
+def align_printed_edition_to_clusters(
+  source_text: str,
+  host_mulas: Sequence[str],
+  *,
+  header_pattern: str = "",
+  start_line: int = 1,
+  end_line: Optional[int] = None,
+  skip_header_keywords: Optional[Sequence[str]] = None,
+  max_page_num: int = 2000,
+  mula_window_back: int = 550,
+  mula_window_fwd: int = 2600,
+  pure_mula_threshold: float = 0.45,
+  fused_prefix_threshold: float = 0.48,
+  strip_footnotes: bool = True,
+  extra_footnote_pattern: Optional[str] = None,
+  pin_first_before: Optional[str] = None,
+  pin_last_from: Optional[str] = None,
+) -> Dict[str, object]:
+  """Extract and align an OCR'd printed Mūlam+Ṭīkā edition to ``host_mulas`` via page-anchored pratīka Viterbi DP (Rust core)."""
+  from md_curation import _core
+  return _core.printed_align_edition_to_clusters(
+    source_text,
+    list(host_mulas),
+    header_pattern=header_pattern,
+    start_line=start_line,
+    end_line=end_line,
+    skip_header_keywords=list(skip_header_keywords) if skip_header_keywords is not None else None,
+    max_page_num=max_page_num,
+    mula_window_back=mula_window_back,
+    mula_window_fwd=mula_window_fwd,
+    pure_mula_threshold=pure_mula_threshold,
+    fused_prefix_threshold=fused_prefix_threshold,
+    strip_footnotes=strip_footnotes,
+    extra_footnote_pattern=extra_footnote_pattern,
+    pin_first_before=pin_first_before,
+    pin_last_from=pin_last_from,
+  )
