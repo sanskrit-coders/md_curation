@@ -1647,18 +1647,28 @@ struct FootnoteIssues {
 }
 
 fn collect_footnote_issues(text: &str) -> FootnoteIssues {
-  // Literal pre-checks: fancy scans are catastrophically slow on
-  // >= 1MB marker-free texts; both patterns require "[^" literally.
-  let has_fn = text.contains("[^");
-  let refs: Vec<String> = if has_fn { fancy(r"\[\^([^\]\n]+)\](?!:)")
-    .captures_iter(text)
-    .flatten()
-    .filter_map(|caps| caps.get(1).map(|g| g.as_str().to_string()))
-    .collect() } else { Vec::new() };
-  let defs: Vec<String> = plain(r"(?m)^\[\^([^\]\n]+)\]:")
-    .captures_iter(text)
-    .filter_map(|caps| caps.get(1).map(|g| g.as_str().to_string()))
-    .collect();
+  // Anchor on literal "[^" occurrences instead of a whole-text fancy
+  // scan (fancy-regex stalls on >= 1MB texts even with a pre-check).
+  let refs_re = fancy(r"\[\^([^\]\n]+)\](?!:)");
+  let mut refs: Vec<String> = Vec::new();
+  for (pos, _) in text.match_indices("[^") {
+    let line_end = text[pos..].find('\n').map_or(text.len(), |i| pos + i);
+    if let Ok(Some(caps)) = refs_re.captures(&text[pos..line_end]) {
+      if caps.get(0).is_some_and(|m| m.start() == 0) {
+        if let Some(g) = caps.get(1) {
+          refs.push(g.as_str().to_string());
+        }
+      }
+    }
+  }
+  let defs: Vec<String> = if text.contains("[^") {
+    plain(r"(?m)^\[\^([^\]\n]+)\]:")
+      .captures_iter(text)
+      .filter_map(|caps| caps.get(1).map(|g| g.as_str().to_string()))
+      .collect()
+  } else {
+    Vec::new()
+  };
   let ref_set: HashSet<String> = refs.iter().cloned().collect();
   let mut seen_defs: HashSet<String> = HashSet::new();
   let mut duplicate_defs: Vec<String> = Vec::new();
@@ -1668,11 +1678,24 @@ fn collect_footnote_issues(text: &str) -> FootnoteIssues {
     }
     seen_defs.insert(fid.clone());
   }
-  let duplicate_fn_prefixes: Vec<String> = if has_fn { fancy(r"(?m)^\[\^\d+_(\d+)\]:\s*\1\b\.?")
-    .captures_iter(text)
-    .flatten()
-    .filter_map(|caps| caps.get(1).map(|g| g.as_str().to_string()))
-    .collect() } else { Vec::new() };
+  let mut duplicate_fn_prefixes: Vec<String> = Vec::new();
+  if text.contains("[^") {
+    let dup_prefix_re = plain(r"(?m)^\[\^\d+_(\d+)\]:\s*(\d+)");
+    for caps in dup_prefix_re.captures_iter(text) {
+      if let (Some(g1), Some(g2)) = (caps.get(1), caps.get(2)) {
+        if g1.as_str() == g2.as_str() {
+          let end = g2.end();
+          let next_is_word = text[end..]
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_');
+          if !next_is_word {
+            duplicate_fn_prefixes.push(g1.as_str().to_string());
+          }
+        }
+      }
+    }
+  }
   let mut missing_defs: Vec<String> = ref_set.difference(&seen_defs).cloned().collect();
   missing_defs.sort();
   let mut orphan_defs: Vec<String> = seen_defs.difference(&ref_set).cloned().collect();
@@ -1701,7 +1724,13 @@ struct BracketIssues {
 
 fn collect_editorial_bracket_issues(text: &str) -> BracketIssues {
   let mut issues = BracketIssues::default();
+  if !text.contains("[[") && !text.contains("]]") {
+    return issues;
+  }
   for para in text.split("\n\n") {
+    if !para.contains("[[") && !para.contains("]]") {
+      continue;
+    }
     let chars: Vec<char> = para.chars().collect();
     let n = chars.len();
     let starts_with_at = |pat: &str, i: usize| -> bool {
@@ -1810,6 +1839,9 @@ fn strip_balanced_editorial_tokens(line: &str) -> String {
 }
 
 fn is_table_separator_line(line: &str) -> bool {
+  if !line.contains('|') || !line.contains('-') {
+    return false;
+  }
   let stripped: String =
     plain_sub(line, r"^(?:\s*>)*\s*", "").trim().to_string();
   let with_border = plain(r"^\|(?:\s*:?-{1,}:?\s*\|)+\s*$");
@@ -1823,6 +1855,12 @@ fn fence_skip_mask(lines: &[String]) -> Vec<bool> {
   let mut fence_char: Option<char> = None;
   let mut fence_len = 0usize;
   for (idx, line) in lines.iter().enumerate() {
+    if !line.contains("```") && !line.contains("~~~") {
+      if fence_char.is_some() {
+        skip[idx] = true;
+      }
+      continue;
+    }
     let m = fence_re.captures(line);
     if fence_char.is_none() {
       if let Some(caps) = m {
@@ -1890,6 +1928,9 @@ fn collect_unbracketed_pipe_issues(text: &str) -> Vec<String> {
 }
 
 fn count_effective_asterisks(para: &str) -> usize {
+  if !para.contains('*') {
+    return 0;
+  }
   if fullmatch_plain(&plain(r"\s*(?:\*\s*){3,}"), para) {
     return 0;
   }
@@ -1898,13 +1939,17 @@ fn count_effective_asterisks(para: &str) -> usize {
   } else {
     para.to_string()
   };
-  resolved = plain_sub(&resolved, r"\[\^\*[^\]\s]*\]", "");
+  if resolved.contains("[^*") {
+    resolved = plain_sub(&resolved, r"\[\^\*[^\]\s]*\]", "");
+  }
   resolved = if resolved.contains('`') {
     inline_code_re().replace_all(&resolved, "").into_owned()
   } else {
     resolved
   };
-  resolved = plain_sub(&resolved, r"<[^>]+>", "");
+  if resolved.contains('<') {
+    resolved = plain_sub(&resolved, r"<[^>]+>", "");
+  }
   resolved.replace("\\*", "").matches('*').count()
 }
 
@@ -1928,13 +1973,22 @@ pub fn validate_proofread_markdown(text: &str, opts: &ValidateOptions) -> Proofr
   let flags_pat = format!(
     r"\[\[(?!(?:P(?:{PAGE_ID_CORE_PATTERN})\]\]|(?:CONT|CONT_HYPH|FN_CONT)\b))[^\]]+\]\]"
   );
-  // Literal pre-check: the flags pattern requires "[[" literally; the
-  // fancy scan hangs on >= 1MB texts without it (see page-marker guard).
-  let flags: Vec<String> = if body.contains("[[") { fancy(&flags_pat)
-    .find_iter(&body)
-    .flatten()
-    .map(|m| m.as_str().to_string())
-    .collect() } else { Vec::new() };
+  // Anchor on literal "[[" occurrences instead of a whole-text fancy
+  // scan (fancy-regex stalls on >= 1MB texts even with a pre-check).
+  let mut flags: Vec<String> = Vec::new();
+  if body.contains("[[") {
+    let flags_re = fancy(&flags_pat);
+    for (pos, _) in body.match_indices("[[") {
+      let para_end = body[pos..].find("\n\n").map_or(body.len(), |i| pos + i);
+      if let Ok(Some(caps)) = flags_re.captures(&body[pos..para_end]) {
+        if let Some(m) = caps.get(0) {
+          if m.start() == 0 {
+            flags.push(m.as_str().to_string());
+          }
+        }
+      }
+    }
+  }
 
   let ignored: HashSet<String> =
     opts.ignore_html_tags.iter().map(|t| t.to_lowercase()).collect();
@@ -5299,6 +5353,33 @@ mod tests {
     );
     assert!(pairs[1].1.is_file());
     let _ = fs::remove_dir_all(&dir);
+  }
+
+  #[test]
+  fn validate_large_file_with_editorial_brackets_and_footnotes_is_fast() {
+    let para = "श्रीरामचन्द्राय नमः। वेदार्थचन्द्रिका प्रकाशकिरणसहिता।\n\n";
+    let mut big = String::with_capacity(4_200_000);
+    big.push_str("## प्रथमः परिच्छेदः\n\n");
+    for i in 0..40_000 {
+      big.push_str(para);
+      if i == 5_000 {
+        big.push_str("अत्र [[पुरानो|नवीन]] पाठः[^1]। \n\n[^1]: टिप्पणी।\n\n");
+      }
+      if i == 35_000 {
+        big.push_str("तत्र [[यमुरोत्तरी|यमुनोत्तरी]] क्षेत्रम्।\n\n");
+      }
+    }
+    let t0 = std::time::Instant::now();
+    let rep = validate_proofread_markdown(&big, &ValidateOptions {
+      check_headings: true,
+      ..ValidateOptions::default()
+    });
+    let elapsed = t0.elapsed();
+    assert!(rep.ok, "unexpected validation failure");
+    assert_eq!(rep.flags.len(), 2);
+    assert_eq!(rep.fn_refs, 1);
+    assert_eq!(rep.fn_defs, 1);
+    assert!(elapsed.as_secs_f64() < 5.0, "took too long: {elapsed:?}");
   }
 }
 

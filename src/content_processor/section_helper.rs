@@ -586,9 +586,13 @@ pub fn audit_headings(text: &str) -> Vec<String> {
     Regex::new(r"\n{2,}").unwrap().split(text.trim()).map(|s| s.to_string()).collect()
   };
   let mut prev_level = 0usize;
+  let heading_cap_re = Regex::new(r"^(#{1,6})\s+").unwrap();
   for (idx, blk) in blocks.iter().enumerate() {
     let s = blk.trim();
-    let hm = Regex::new(r"^(#{1,6})\s+").unwrap().captures(s);
+    if !s.starts_with('#') {
+      continue;
+    }
+    let hm = heading_cap_re.captures(s);
     let Some(hm) = hm else { continue };
     if s.contains('\n') {
       continue;
