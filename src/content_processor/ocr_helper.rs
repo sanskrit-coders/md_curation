@@ -1465,7 +1465,11 @@ pub fn clean_raw_ocr_for_ingest(raw: &str, opts: &RawOcrIngestCleanOptions) -> S
     if opts.strip_headings {
       let s = line.trim_start();
       if s.starts_with('#') {
-        out_lines.push(s.trim_start_matches('#').trim().to_string());
+        out_lines.push(
+          s.trim_start_matches(|c: char| c == '#' || c.is_whitespace())
+            .trim()
+            .to_string(),
+        );
         continue;
       }
     }
@@ -5708,12 +5712,14 @@ mod tests {
 
   #[test]
   fn raw_ocr_ingest_clean_and_pending_todo_lifecycle() {
-    let raw = "\u{feff}http\\://acharya.org\n# Stray Heading\n\nWord *bold* \\- \\# [[bad]] [^1] | pipe\n\nphi-\nlosophy <tag>\n\n\n\nend.\n";
+    let raw = "\u{feff}http\\://acharya.org\n# Stray Heading\n** # # Spaced Heading\n\nWord *bold* \\- \\# [[bad]] [^1] | pipe\n\nphi-\nlosophy <tag>\n\n\n\nend.\n";
     let cleaned = clean_raw_ocr_for_ingest(raw, &RawOcrIngestCleanOptions::default());
     assert!(!cleaned.contains("acharya.org"));
     assert!(!cleaned.contains('*'));
     assert!(!cleaned.contains("# Stray"));
+    assert!(!cleaned.contains("# Spaced"));
     assert!(cleaned.contains("Stray Heading"));
+    assert!(cleaned.contains("Spaced Heading"));
     assert!(cleaned.contains("[ [bad] ]"));
     assert!(cleaned.contains("[ ^1]"));
     assert!(!cleaned.contains('|'));
