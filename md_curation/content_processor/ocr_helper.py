@@ -96,6 +96,46 @@ def complete_llm_proofreading(md_file, proofreader_name, dry_run=False):
   return _core.ocr_complete_llm_proofreading_path(md.file_path, name, dry_run)
 
 
+def clean_raw_ocr_for_ingest(text, *, extra_watermarks=(), strip_asterisks=True, strip_headings=True, escape_brackets_and_pipes=True, unwrap_latin_hyphens=True):
+  return _core.ocr_clean_raw_ocr_for_ingest(
+    text,
+    extra_watermarks=list(extra_watermarks),
+    strip_asterisks=strip_asterisks,
+    strip_headings=strip_headings,
+    escape_brackets_and_pipes=escape_brackets_and_pipes,
+    unwrap_latin_hyphens=unwrap_latin_hyphens,
+  )
+
+
+def format_pending_todo_block(done_summary="", pending_summary=""):
+  return _core.ocr_format_pending_todo_block(done_summary, pending_summary)
+
+
+def strip_pending_todo(text):
+  return _core.ocr_strip_pending_todo(text)
+
+
+def set_pending_todo_in_text(content, done_summary="", pending_summary=""):
+  return _core.ocr_set_pending_todo_in_text(content, done_summary, pending_summary)
+
+
+def set_pending_todo(md_file, done_summary="", pending_summary="", dry_run=False):
+  md = _coerce_md_file(md_file)
+  return _core.ocr_set_pending_todo_path(md.file_path, done_summary, pending_summary, dry_run)
+
+
+def remove_pending_todo(md_file, dry_run=False):
+  md = _coerce_md_file(md_file)
+  if not os.path.exists(md.file_path):
+    return False
+  return _core.ocr_remove_pending_todo_path(md.file_path, dry_run)
+
+
+def add_index_pending_todo(index_md_file, item_name, note, dry_run=False):
+  md = _coerce_md_file(index_md_file)
+  return _core.ocr_add_index_pending_todo_path(md.file_path, item_name, note, dry_run)
+
+
 def validate_proofread_markdown(text, *, expected_pages=None, ignore_html_tags=(), check_headings=False, ignore_unspaced_page_markers=False, strict_markers=False, check_vertical_scrambles=False):
   return _core.ocr_validate_proofread_markdown(
     text, expected_pages=expected_pages,

@@ -1365,6 +1365,330 @@ pub fn complete_llm_proofreading(
 }
 
 // ---------------------------------------------------------------------------
+// Deterministic raw OCR cleanup for ingestion & `TODO: Pending details` block.
+// ---------------------------------------------------------------------------
+
+pub const DEFAULT_INGEST_WATERMARKS: &[&str] = &[
+  "http\\://acharya.org",
+  "http://acharya.org",
+  "acharya.org",
+];
+
+pub const DEFAULT_PENDING_DONE_SUMMARY: &str =
+  "Google Drive OCR + deterministic cleanup only (unhyphenated; no proofreader stamp).";
+
+pub const DEFAULT_PENDING_TODO_SUMMARY: &str =
+  "paid-LLM / human proofreading and section headings.";
+
+pub const PENDING_TODO_PREFIX: &str = "> **TODO: Pending details**";
+
+#[derive(Debug, Clone)]
+pub struct RawOcrIngestCleanOptions {
+  pub watermark_substrings: Vec<String>,
+  pub strip_asterisks: bool,
+  pub strip_headings: bool,
+  pub escape_brackets_and_pipes: bool,
+  pub unwrap_latin_hyphens: bool,
+}
+
+impl Default for RawOcrIngestCleanOptions {
+  fn default() -> Self {
+    Self {
+      watermark_substrings: DEFAULT_INGEST_WATERMARKS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect(),
+      strip_asterisks: true,
+      strip_headings: true,
+      escape_brackets_and_pipes: true,
+      unwrap_latin_hyphens: true,
+    }
+  }
+}
+
+impl RawOcrIngestCleanOptions {
+  pub fn with_extra_watermarks(extra: &[String]) -> Self {
+    let mut opts = Self::default();
+    for wm in extra {
+      if !wm.is_empty() && !opts.watermark_substrings.iter().any(|x| x == wm) {
+        opts.watermark_substrings.push(wm.clone());
+      }
+    }
+    opts
+  }
+}
+
+/// Deterministic cleanup of raw Drive/OCR Markdown so unproofread ingested
+/// files pass `validate_proofread_markdown` (`check_headings=true`) while
+/// leaving Indic prose unhyphenated.
+pub fn clean_raw_ocr_for_ingest(raw: &str, opts: &RawOcrIngestCleanOptions) -> String {
+  static LATIN_HYPHEN_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  static NL3_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+
+  let mut t = raw
+    .replace("\r\n", "\n")
+    .replace('\r', "\n")
+    .replace('\x0c', "\n\n")
+    .replace(['\u{feff}', '\u{200b}'], "");
+
+  for wm in &opts.watermark_substrings {
+    if !wm.is_empty() {
+      t = t.replace(wm.as_str(), "");
+    }
+  }
+  if opts.strip_asterisks {
+    t = t.replace("\\*", "").replace('*', "");
+  }
+  for ch in ['-', '.', '\'', '+', '!', '(', ')', ':', '/', '~', '_', '#'] {
+    let escaped = format!("\\{ch}");
+    let unescaped = ch.to_string();
+    t = t.replace(&escaped, &unescaped);
+  }
+  t = t.replace('<', "&lt;").replace('>', "&gt;");
+  if opts.escape_brackets_and_pipes {
+    while t.contains("[[") {
+      t = t.replace("[[", "[ [");
+    }
+    while t.contains("]]") {
+      t = t.replace("]]", "] ]");
+    }
+    t = t.replace("[^", "[ ^").replace('|', " ");
+  }
+  if opts.unwrap_latin_hyphens {
+    let re = LATIN_HYPHEN_RE
+      .get_or_init(|| Regex::new(r"([A-Za-z])-\s*\n\s*([A-Za-z])").unwrap());
+    t = re.replace_all(&t, "$1$2").into_owned();
+  }
+
+  let mut out_lines = Vec::new();
+  for line in t.split('\n') {
+    if opts.strip_headings {
+      let s = line.trim_start();
+      if s.starts_with('#') {
+        out_lines.push(s.trim_start_matches('#').trim().to_string());
+        continue;
+      }
+    }
+    out_lines.push(line.trim_end().to_string());
+  }
+  let joined = out_lines.join("\n");
+  let nl3 = NL3_RE.get_or_init(|| Regex::new(r"\n{3,}").unwrap());
+  nl3.replace_all(&joined, "\n\n").trim().to_string()
+}
+
+pub fn format_pending_todo_block(done_summary: &str, pending_summary: &str) -> String {
+  let done = if done_summary.trim().is_empty() {
+    DEFAULT_PENDING_DONE_SUMMARY
+  } else {
+    done_summary.trim()
+  };
+  let pending = if pending_summary.trim().is_empty() {
+    DEFAULT_PENDING_TODO_SUMMARY
+  } else {
+    pending_summary.trim()
+  };
+  format!(
+    "{PENDING_TODO_PREFIX} — paid-LLM proofreading pending (do not treat as fully proofread).\n>\n> - Done: {done}\n> - Pending (paid/human): {pending}\n> Remove this block only when the pending pass is completed."
+  )
+}
+
+/// Remove a leading/body `> **TODO: Pending details**` blockquote from `text`.
+/// Returns `(stripped_text, removed_block_if_present)`.
+pub fn strip_pending_todo(text: &str) -> (String, Option<String>) {
+  let lines: Vec<&str> = text.split('\n').collect();
+  let Some(start) = lines
+    .iter()
+    .position(|ln| ln.trim_start().starts_with(PENDING_TODO_PREFIX))
+  else {
+    return (text.to_string(), None);
+  };
+  let mut end = start + 1;
+  while end < lines.len() && lines[end].trim_start().starts_with('>') {
+    end += 1;
+  }
+  let removed = lines[start..end].join("\n");
+  let mut kept: Vec<&str> = Vec::with_capacity(lines.len());
+  kept.extend_from_slice(&lines[..start]);
+  let mut after_start = end;
+  while after_start < lines.len() && lines[after_start].trim().is_empty() {
+    after_start += 1;
+  }
+  // Preserve a single separator newline when content exists both before and after.
+  let has_before_nonempty = kept.iter().any(|l| !l.trim().is_empty());
+  if has_before_nonempty && after_start < lines.len() {
+    while kept.last().is_some_and(|l| l.trim().is_empty()) {
+      kept.pop();
+    }
+    kept.push("");
+  } else if !has_before_nonempty {
+    kept.clear();
+  }
+  kept.extend_from_slice(&lines[after_start..]);
+  let out = kept.join("\n").trim_end().to_string();
+  let out = if text.ends_with('\n') && !out.is_empty() {
+    format!("{out}\n")
+  } else {
+    out
+  };
+  (out, Some(removed))
+}
+
+/// Insert or replace the `> **TODO: Pending details**` block in Markdown body
+/// `content`, placing it immediately after any leading `> **Source**` blockquote
+/// or at the top of the body otherwise. Returns `(new_content, block_md)`.
+pub fn set_pending_todo_in_text(
+  content: &str,
+  done_summary: &str,
+  pending_summary: &str,
+) -> (String, String) {
+  let block = format_pending_todo_block(done_summary, pending_summary);
+  let (stripped, _) = strip_pending_todo(content);
+  let trimmed = stripped.trim_start_matches('\n');
+  let lines: Vec<&str> = trimmed.split('\n').collect();
+  if lines
+    .first()
+    .is_some_and(|l| l.trim_start().starts_with("> **Source**"))
+  {
+    let mut src_end = 1usize;
+    while src_end < lines.len() && lines[src_end].trim_start().starts_with('>') {
+      src_end += 1;
+    }
+    let src_block = lines[..src_end].join("\n");
+    let mut rest_idx = src_end;
+    while rest_idx < lines.len() && lines[rest_idx].trim().is_empty() {
+      rest_idx += 1;
+    }
+    let rest = lines[rest_idx..].join("\n");
+    let out = if rest.trim().is_empty() {
+      format!("{src_block}\n\n{block}\n")
+    } else {
+      format!("{src_block}\n\n{block}\n\n{rest}")
+    };
+    return (out, block);
+  }
+  let out = if trimmed.trim().is_empty() {
+    format!("{block}\n")
+  } else {
+    format!("{block}\n\n{trimmed}")
+  };
+  (out, block)
+}
+
+/// Insert or update the `> **TODO: Pending details**` block in the file at
+/// `path`, preserving frontmatter verbatim.
+pub fn set_pending_todo(
+  path: &Path,
+  done_summary: &str,
+  pending_summary: &str,
+  dry_run: bool,
+) -> Result<String> {
+  if path.exists() {
+    let raw = read_raw_cleaned(path)?;
+    let split = split_raw_md(&raw);
+    let (new_body, block) = set_pending_todo_in_text(&split.body, done_summary, pending_summary);
+    if !dry_run {
+      let mut out = format!("{}{new_body}", split.fm_prefix);
+      if !out.ends_with('\n') {
+        out.push('\n');
+      }
+      write_raw(path, &out)?;
+    }
+    Ok(block)
+  } else {
+    let (new_body, block) = set_pending_todo_in_text("", done_summary, pending_summary);
+    if !dry_run {
+      write_raw(path, &new_body)?;
+    }
+    Ok(block)
+  }
+}
+
+/// Remove any `> **TODO: Pending details**` block from the file at `path`.
+pub fn remove_pending_todo(path: &Path, dry_run: bool) -> Result<bool> {
+  if !path.exists() {
+    return Ok(false);
+  }
+  let raw = read_raw_cleaned(path)?;
+  let split = split_raw_md(&raw);
+  let (new_body, removed) = strip_pending_todo(&split.body);
+  if removed.is_none() {
+    return Ok(false);
+  }
+  if !dry_run {
+    let mut out = format!("{}{new_body}", split.fm_prefix);
+    if !out.ends_with('\n') {
+      out.push('\n');
+    }
+    write_raw(path, &out)?;
+  }
+  Ok(true)
+}
+
+/// Idempotently add an item bullet to an `_index.md`'s
+/// `> **TODO: Pending details**` blockquote, preserving frontmatter verbatim.
+/// Returns `true` if a new bullet was inserted (or would be under `dry_run`).
+pub fn add_index_pending_todo(
+  index_path: &Path,
+  item_name: &str,
+  note: &str,
+  dry_run: bool,
+) -> Result<bool> {
+  let item = item_name.trim();
+  if item.is_empty() {
+    return Err(MdError::msg("item_name must be non-empty".to_string()));
+  }
+  let bullet = format!("> - `{item}` — {}; see file top.", note.trim());
+  let raw = if index_path.exists() {
+    read_raw_cleaned(index_path)?
+  } else {
+    String::new()
+  };
+  let split = split_raw_md(&raw);
+  let item_needle = format!("`{item}`");
+  if split.body.contains(PENDING_TODO_PREFIX) && split.body.contains(&item_needle) {
+    return Ok(false);
+  }
+  let new_body = if let Some(start) = split
+    .body
+    .lines()
+    .position(|ln| ln.trim_start().starts_with(PENDING_TODO_PREFIX))
+  {
+    let mut lines: Vec<String> = split.body.lines().map(str::to_string).collect();
+    let mut end = start + 1;
+    while end < lines.len() && lines[end].trim_start().starts_with('>') {
+      end += 1;
+    }
+    let insert_at = (start..end)
+      .find(|&idx| lines[idx].trim_start().starts_with("> Remove"))
+      .unwrap_or(end);
+    lines.insert(insert_at, bullet);
+    let mut joined = lines.join("\n");
+    if !joined.ends_with('\n') {
+      joined.push('\n');
+    }
+    joined
+  } else {
+    let block = format!(
+      "{PENDING_TODO_PREFIX} — paid-LLM proofreading pending for:\n{bullet}\n> Remove when the pending pass is completed; details in each file.\n"
+    );
+    let trimmed = split.body.trim_end();
+    if trimmed.is_empty() {
+      block
+    } else {
+      format!("{trimmed}\n\n{block}")
+    }
+  };
+  if !dry_run {
+    let mut out = format!("{}{new_body}", split.fm_prefix);
+    if !out.ends_with('\n') {
+      out.push('\n');
+    }
+    write_raw(index_path, &out)?;
+  }
+  Ok(true)
+}
+
+// ---------------------------------------------------------------------------
 // validate_proofread_markdown and related issue collectors.
 // ---------------------------------------------------------------------------
 
@@ -5380,6 +5704,61 @@ mod tests {
     assert_eq!(rep.fn_refs, 1);
     assert_eq!(rep.fn_defs, 1);
     assert!(elapsed.as_secs_f64() < 5.0, "took too long: {elapsed:?}");
+  }
+
+  #[test]
+  fn raw_ocr_ingest_clean_and_pending_todo_lifecycle() {
+    let raw = "\u{feff}http\\://acharya.org\n# Stray Heading\n\nWord *bold* \\- \\# [[bad]] [^1] | pipe\n\nphi-\nlosophy <tag>\n\n\n\nend.\n";
+    let cleaned = clean_raw_ocr_for_ingest(raw, &RawOcrIngestCleanOptions::default());
+    assert!(!cleaned.contains("acharya.org"));
+    assert!(!cleaned.contains('*'));
+    assert!(!cleaned.contains("# Stray"));
+    assert!(cleaned.contains("Stray Heading"));
+    assert!(cleaned.contains("[ [bad] ]"));
+    assert!(cleaned.contains("[ ^1]"));
+    assert!(!cleaned.contains('|'));
+    assert!(cleaned.contains("philosophy &lt;tag&gt;"));
+
+    let md = format!(
+      "+++\ntitle = \"Sample\"\n+++\n\n> **Source**: `vv-pdfs:sample.pdf`\n\n{cleaned}\n"
+    );
+    let split = split_raw_md(&md);
+    let rep = validate_proofread_markdown(
+      &split.body,
+      &ValidateOptions {
+        check_headings: true,
+        strict_markers: false,
+        ..Default::default()
+      },
+    );
+    assert!(rep.ok, "{rep:?}");
+
+    let dir = temp_dir("pending_todo");
+    let fp = dir.join("doc.md");
+    std::fs::write(&fp, &md).unwrap();
+    set_pending_todo(&fp, DEFAULT_PENDING_DONE_SUMMARY, "Sanskrit proofread pending.", false).unwrap();
+    let after = std::fs::read_to_string(&fp).unwrap();
+    assert!(after.starts_with("+++\ntitle = \"Sample\"\n+++\n"));
+    let src_pos = after.find("> **Source**:").unwrap();
+    let todo_pos = after.find(PENDING_TODO_PREFIX).unwrap();
+    let body_pos = after.find("Stray Heading").unwrap();
+    assert!(src_pos < todo_pos && todo_pos < body_pos);
+    // Re-setting replaces in place without duplication.
+    set_pending_todo(&fp, DEFAULT_PENDING_DONE_SUMMARY, "Updated pending.", false).unwrap();
+    assert_eq!(std::fs::read_to_string(&fp).unwrap().matches(PENDING_TODO_PREFIX).count(), 1);
+    assert!(remove_pending_todo(&fp, false).unwrap());
+    assert!(!remove_pending_todo(&fp, false).unwrap());
+    assert!(!std::fs::read_to_string(&fp).unwrap().contains(PENDING_TODO_PREFIX));
+
+    let idx = dir.join("_index.md");
+    std::fs::write(&idx, "+++\ntitle = \"Idx\"\n+++\n\nIntro.\n").unwrap();
+    assert!(add_index_pending_todo(&idx, "doc.md", "proofread pending", false).unwrap());
+    assert!(!add_index_pending_todo(&idx, "doc.md", "proofread pending", false).unwrap());
+    assert!(add_index_pending_todo(&idx, "doc2.md", "headings pending", false).unwrap());
+    let idx_txt = std::fs::read_to_string(&idx).unwrap();
+    assert_eq!(idx_txt.matches(PENDING_TODO_PREFIX).count(), 1);
+    assert!(idx_txt.contains("`doc.md`") && idx_txt.contains("`doc2.md`"));
+    let _ = std::fs::remove_dir_all(&dir);
   }
 }
 

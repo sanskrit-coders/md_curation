@@ -1,9 +1,11 @@
 from md_curation.content_processor.ocr_helper import (
   LLM_PROOFREADING_STATE_SUMMARY,
+  add_index_pending_todo,
   align_entries_to_pages,
   audit_cross_file_pages,
   audit_proofread_dir,
   audit_sanskrit_markdown_hygiene_dir,
+  clean_raw_ocr_for_ingest,
   complete_llm_proofreading,
   decolumnize_two_column_markdown,
   decolumnize_two_column_page,
@@ -14,10 +16,12 @@ from md_curation.content_processor.ocr_helper import (
   get_gemini_flash_mangled_sanskrit_files,
   insert_page_markers_from_witness,
   remove_llm_proofreading_state,
+  remove_pending_todo,
   reorder_page_entries_by_witness,
   scan_sanskrit_markdown_hygiene,
   segment_reference_entries,
   set_llm_proofreading_state,
+  set_pending_todo,
   split_two_column_image,
   split_two_column_images,
   validate_proofread_markdown,
@@ -566,4 +570,47 @@ def test_validate_proofread_markdown_check_vertical_scrambles_opt_in(tmp_path):
   )
   assert audit_proofread_dir(tmp_path)["01.md"]["ok"] is True
   assert audit_proofread_dir(tmp_path, check_vertical_scrambles=True)["01.md"]["ok"] is False
+
+
+def test_clean_raw_ocr_for_ingest_and_pending_todo_lifecycle(tmp_path):
+  raw = (
+    "\ufeffhttp\\://acharya.org\n"
+    "# Stray Heading\n\n"
+    "Word *bold* \\- \\# [[bad]] [^1] | pipe\n\n"
+    "phi-\nlosophy <tag> eGangotri\n\n\n\nend.\n"
+  )
+  cleaned = clean_raw_ocr_for_ingest(raw, extra_watermarks=["eGangotri"])
+  assert "acharya.org" not in cleaned
+  assert "eGangotri" not in cleaned
+  assert "*" not in cleaned
+  assert "# Stray" not in cleaned
+  assert "Stray Heading" in cleaned
+  assert "[ [bad] ]" in cleaned
+  assert "[ ^1]" in cleaned
+  assert "|" not in cleaned
+  assert "philosophy &lt;tag&gt;" in cleaned
+
+  doc_path = tmp_path / "doc.md"
+  doc_path.write_text(
+    f'+++\ntitle = "Sample"\n+++\n\n> **Source**: `vv-pdfs:sample.pdf`\n\n{cleaned}\n',
+    encoding="utf-8",
+  )
+  set_pending_todo(doc_path, pending_summary="Sanskrit proofread pending.")
+  txt = doc_path.read_text(encoding="utf-8")
+  assert txt.find("> **Source**:") < txt.find("> **TODO: Pending details**") < txt.find("Stray Heading")
+  rep = audit_proofread_dir(tmp_path, strict_markers=False, check_headings=True)
+  assert rep["doc.md"]["ok"] is True
+
+  assert remove_pending_todo(doc_path) is True
+  assert remove_pending_todo(doc_path) is False
+
+  idx = tmp_path / "_index.md"
+  idx.write_text('+++\ntitle = "Idx"\n+++\n', encoding="utf-8")
+  assert add_index_pending_todo(idx, "doc.md", "proofread pending") is True
+  assert add_index_pending_todo(idx, "doc.md", "proofread pending") is False
+  assert add_index_pending_todo(idx, "doc2.md", "headings pending") is True
+  idx_txt = idx.read_text(encoding="utf-8")
+  assert idx_txt.count("> **TODO: Pending details**") == 1
+  assert "`doc.md`" in idx_txt and "`doc2.md`" in idx_txt
+
 

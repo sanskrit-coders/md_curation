@@ -7470,6 +7470,73 @@ fn ocr_complete_llm_proofreading_path(path: &str, proofreader_name: &str, dry_ru
   conv(md_curation::content_processor::ocr_helper::complete_llm_proofreading(std::path::Path::new(path), proofreader_name, dry_run))
 }
 
+#[pyfunction]
+#[pyo3(signature = (raw, extra_watermarks=None, strip_asterisks=true, strip_headings=true, escape_brackets_and_pipes=true, unwrap_latin_hyphens=true))]
+fn ocr_clean_raw_ocr_for_ingest(
+  raw: &str,
+  extra_watermarks: Option<Bound<'_, PyAny>>,
+  strip_asterisks: bool,
+  strip_headings: bool,
+  escape_brackets_and_pipes: bool,
+  unwrap_latin_hyphens: bool,
+) -> String {
+  let extras = ocr_str_list_arg(&extra_watermarks).unwrap_or_default();
+  let mut opts = md_curation::content_processor::ocr_helper::RawOcrIngestCleanOptions::with_extra_watermarks(&extras);
+  opts.strip_asterisks = strip_asterisks;
+  opts.strip_headings = strip_headings;
+  opts.escape_brackets_and_pipes = escape_brackets_and_pipes;
+  opts.unwrap_latin_hyphens = unwrap_latin_hyphens;
+  md_curation::content_processor::ocr_helper::clean_raw_ocr_for_ingest(raw, &opts)
+}
+
+#[pyfunction]
+#[pyo3(signature = (done_summary="", pending_summary=""))]
+fn ocr_format_pending_todo_block(done_summary: &str, pending_summary: &str) -> String {
+  md_curation::content_processor::ocr_helper::format_pending_todo_block(done_summary, pending_summary)
+}
+
+#[pyfunction]
+fn ocr_strip_pending_todo(text: &str) -> (String, Option<String>) {
+  md_curation::content_processor::ocr_helper::strip_pending_todo(text)
+}
+
+#[pyfunction]
+#[pyo3(signature = (content, done_summary="", pending_summary=""))]
+fn ocr_set_pending_todo_in_text(content: &str, done_summary: &str, pending_summary: &str) -> (String, String) {
+  md_curation::content_processor::ocr_helper::set_pending_todo_in_text(content, done_summary, pending_summary)
+}
+
+#[pyfunction]
+#[pyo3(signature = (path, done_summary="", pending_summary="", dry_run=false))]
+fn ocr_set_pending_todo_path(path: &str, done_summary: &str, pending_summary: &str, dry_run: bool) -> PyResult<String> {
+  conv(md_curation::content_processor::ocr_helper::set_pending_todo(
+    std::path::Path::new(path),
+    done_summary,
+    pending_summary,
+    dry_run,
+  ))
+}
+
+#[pyfunction]
+#[pyo3(signature = (path, dry_run=false))]
+fn ocr_remove_pending_todo_path(path: &str, dry_run: bool) -> PyResult<bool> {
+  conv(md_curation::content_processor::ocr_helper::remove_pending_todo(
+    std::path::Path::new(path),
+    dry_run,
+  ))
+}
+
+#[pyfunction]
+#[pyo3(signature = (path, item_name, note, dry_run=false))]
+fn ocr_add_index_pending_todo_path(path: &str, item_name: &str, note: &str, dry_run: bool) -> PyResult<bool> {
+  conv(md_curation::content_processor::ocr_helper::add_index_pending_todo(
+    std::path::Path::new(path),
+    item_name,
+    note,
+    dry_run,
+  ))
+}
+
 #[allow(clippy::too_many_arguments)]
 #[pyfunction]
 #[pyo3(signature = (text, expected_pages=None, ignore_html_tags=None, check_headings=false, ignore_unspaced_page_markers=false, strict_markers=false, check_vertical_scrambles=false))]
@@ -8460,6 +8527,13 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
   m.add_function(wrap_pyfunction!(ocr_remove_llm_proofreading_state_path, m)?)?;
   m.add_function(wrap_pyfunction!(ocr_complete_llm_proofreading_in_text, m)?)?;
   m.add_function(wrap_pyfunction!(ocr_complete_llm_proofreading_path, m)?)?;
+  m.add_function(wrap_pyfunction!(ocr_clean_raw_ocr_for_ingest, m)?)?;
+  m.add_function(wrap_pyfunction!(ocr_format_pending_todo_block, m)?)?;
+  m.add_function(wrap_pyfunction!(ocr_strip_pending_todo, m)?)?;
+  m.add_function(wrap_pyfunction!(ocr_set_pending_todo_in_text, m)?)?;
+  m.add_function(wrap_pyfunction!(ocr_set_pending_todo_path, m)?)?;
+  m.add_function(wrap_pyfunction!(ocr_remove_pending_todo_path, m)?)?;
+  m.add_function(wrap_pyfunction!(ocr_add_index_pending_todo_path, m)?)?;
   m.add_function(wrap_pyfunction!(ocr_validate_proofread_markdown, m)?)?;
   m.add_function(wrap_pyfunction!(ocr_audit_proofread_dir, m)?)?;
   m.add_function(wrap_pyfunction!(ocr_audit_cross_file_pages, m)?)?;
