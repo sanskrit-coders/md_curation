@@ -1139,7 +1139,7 @@ pub fn bold_to_headings(content: &str, level: usize, strip_parens: bool) -> Resu
   let clamped = level.clamp(1, 6);
   let prefix = "#".repeat(clamped);
   if strip_parens {
-    let re = FancyRegex::new(r"(?<=^|\n)\*\*\((.+?)\)\*\*(?=$|\n)")?;
+    let re = Regex::new(r"(?m)^\*\*\((.+?)\)\*\*$").unwrap();
     Ok(re.replace_all(content, format!("{prefix} $1").as_str()).into_owned())
   } else {
     let re = Regex::new(r"(?m)^\*\*(.+?)\*\*$").unwrap();
