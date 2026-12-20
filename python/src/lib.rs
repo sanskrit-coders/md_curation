@@ -7527,6 +7527,11 @@ fn ocr_remove_pending_todo_path(path: &str, dry_run: bool) -> PyResult<bool> {
 }
 
 #[pyfunction]
+fn ocr_convert_legacy_pending_todo_blockquotes(text: &str) -> (String, usize) {
+  md_curation::content_processor::ocr_helper::convert_legacy_pending_todo_blockquotes(text)
+}
+
+#[pyfunction]
 #[pyo3(signature = (path, item_name, note, dry_run=false))]
 fn ocr_add_index_pending_todo_path(path: &str, item_name: &str, note: &str, dry_run: bool) -> PyResult<bool> {
   conv(md_curation::content_processor::ocr_helper::add_index_pending_todo(
@@ -8534,6 +8539,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
   m.add_function(wrap_pyfunction!(ocr_set_pending_todo_path, m)?)?;
   m.add_function(wrap_pyfunction!(ocr_remove_pending_todo_path, m)?)?;
   m.add_function(wrap_pyfunction!(ocr_add_index_pending_todo_path, m)?)?;
+  m.add_function(wrap_pyfunction!(ocr_convert_legacy_pending_todo_blockquotes, m)?)?;
   m.add_function(wrap_pyfunction!(ocr_validate_proofread_markdown, m)?)?;
   m.add_function(wrap_pyfunction!(ocr_audit_proofread_dir, m)?)?;
   m.add_function(wrap_pyfunction!(ocr_audit_cross_file_pages, m)?)?;

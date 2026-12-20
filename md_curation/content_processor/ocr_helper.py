@@ -136,6 +136,10 @@ def add_index_pending_todo(index_md_file, item_name, note, dry_run=False):
   return _core.ocr_add_index_pending_todo_path(md.file_path, item_name, note, dry_run)
 
 
+def convert_legacy_pending_todo_blockquotes(text):
+  return _core.ocr_convert_legacy_pending_todo_blockquotes(text)
+
+
 def validate_proofread_markdown(text, *, expected_pages=None, ignore_html_tags=(), check_headings=False, ignore_unspaced_page_markers=False, strict_markers=False, check_vertical_scrambles=False):
   return _core.ocr_validate_proofread_markdown(
     text, expected_pages=expected_pages,

@@ -1365,7 +1365,7 @@ pub fn complete_llm_proofreading(
 }
 
 // ---------------------------------------------------------------------------
-// Deterministic raw OCR cleanup for ingestion & `TODO: Pending details` block.
+// Deterministic raw OCR cleanup for ingestion & `TODO: Pending` block.
 // ---------------------------------------------------------------------------
 
 pub const DEFAULT_INGEST_WATERMARKS: &[&str] = &[
@@ -1380,7 +1380,9 @@ pub const DEFAULT_PENDING_DONE_SUMMARY: &str =
 pub const DEFAULT_PENDING_TODO_SUMMARY: &str =
   "paid-LLM / human proofreading and section headings.";
 
-pub const PENDING_TODO_PREFIX: &str = "> **TODO: Pending details**";
+pub const PENDING_TODO_SUMMARY: &str = "TODO: Pending";
+pub const PENDING_TODO_PREFIX: &str = "<details><summary>TODO: Pending</summary>";
+pub const LEGACY_PENDING_TODO_PREFIX: &str = "> **TODO: Pending details**";
 
 #[derive(Debug, Clone)]
 pub struct RawOcrIngestCleanOptions {
@@ -1480,6 +1482,12 @@ pub fn clean_raw_ocr_for_ingest(raw: &str, opts: &RawOcrIngestCleanOptions) -> S
   nl3.replace_all(&joined, "\n\n").trim().to_string()
 }
 
+fn find_pending_todo_block(text: &str) -> Option<DetailBlock> {
+  let pat = format!("^{}$", escape_literal(PENDING_TODO_SUMMARY));
+  let blocks = common::parse_details(text, Some(&pat), false, true, false, false).ok()?;
+  blocks.into_iter().next()
+}
+
 pub fn format_pending_todo_block(done_summary: &str, pending_summary: &str) -> String {
   let done = if done_summary.trim().is_empty() {
     DEFAULT_PENDING_DONE_SUMMARY
@@ -1491,19 +1499,159 @@ pub fn format_pending_todo_block(done_summary: &str, pending_summary: &str) -> S
   } else {
     pending_summary.trim()
   };
-  format!(
-    "{PENDING_TODO_PREFIX} — paid-LLM proofreading pending (do not treat as fully proofread).\n>\n> - Done: {done}\n> - Pending (paid/human): {pending}\n> Remove this block only when the pending pass is completed."
-  )
+  let body = format!(
+    "Paid-LLM proofreading pending (do not treat as fully proofread).\n\n- Done: {done}\n- Pending (paid/human): {pending}\n\nRemove this block only when the pending pass is completed."
+  );
+  Detail::new(Some(PENDING_TODO_SUMMARY.to_string()), body)
+    .to_md_html(None)
+    .expect("Detail with a title renders")
 }
 
-/// Remove a leading/body `> **TODO: Pending details**` blockquote from `text`.
+fn strip_blockquote_prefix(line: &str) -> &str {
+  let trimmed = line.trim_start();
+  if let Some(rest) = trimmed.strip_prefix("> ") {
+    rest
+  } else if let Some(rest) = trimmed.strip_prefix(">\t") {
+    rest
+  } else if let Some(rest) = trimmed.strip_prefix('>') {
+    rest.trim_start()
+  } else {
+    line
+  }
+}
+
+fn strip_legacy_pending_header(line: &str) -> String {
+  let mut rest = line.trim_start();
+  for prefix in ["**TODO: Pending details**", "**TODO: Pending**", "TODO: Pending details", "TODO: Pending"] {
+    if let Some(after) = rest.strip_prefix(prefix) {
+      rest = after;
+      break;
+    }
+  }
+  rest = rest.trim_start();
+  for sep in ["—", "–", "-", ":"] {
+    if let Some(after) = rest.strip_prefix(sep) {
+      rest = after.trim_start();
+      break;
+    }
+  }
+  let mut chars = rest.chars();
+  match chars.next() {
+    Some(c) if c.is_ascii_lowercase() => {
+      let mut out = c.to_ascii_uppercase().to_string();
+      out.push_str(chars.as_str());
+      out
+    }
+    _ => rest.to_string(),
+  }
+}
+
+fn legacy_blockquote_lines_to_details(bq_lines: &[&str]) -> String {
+  let mut unquoted: Vec<String> = Vec::with_capacity(bq_lines.len());
+  for (i, raw_ln) in bq_lines.iter().enumerate() {
+    let u = strip_blockquote_prefix(raw_ln).trim_end();
+    if i == 0 {
+      let cleaned = strip_legacy_pending_header(u);
+      if !cleaned.is_empty() {
+        unquoted.push(cleaned);
+      }
+    } else {
+      unquoted.push(u.to_string());
+    }
+  }
+  // Ensure clean blank lines around bullet lists so Goldmark renders lists & trailing paragraphs cleanly.
+  let mut normalized: Vec<String> = Vec::with_capacity(unquoted.len() + 4);
+  for ln in unquoted {
+    let is_bullet = ln.trim_start().starts_with("- ");
+    if let Some(prev) = normalized.last() {
+      let prev_empty = prev.trim().is_empty();
+      let prev_bullet = prev.trim_start().starts_with("- ");
+      if !prev_empty {
+        if (is_bullet && !prev_bullet) || (!is_bullet && prev_bullet && !ln.trim().is_empty()) {
+          normalized.push(String::new());
+        }
+      }
+    }
+    normalized.push(ln);
+  }
+  let mut body = normalized.join("\n").trim().to_string();
+  while body.contains("\n\n\n") {
+    body = body.replace("\n\n\n", "\n\n");
+  }
+  Detail::new(Some(PENDING_TODO_SUMMARY.to_string()), body)
+    .to_md_html(None)
+    .expect("Detail with a title renders")
+}
+
+/// Convert any legacy `> **TODO: Pending details**` (or `> **TODO: Pending**`)
+/// blockquotes in `text` into `<details><summary>TODO: Pending</summary>` blocks.
+/// Returns `(converted_text, num_converted)`.
+pub fn convert_legacy_pending_todo_blockquotes(text: &str) -> (String, usize) {
+  let lines: Vec<&str> = text.split('\n').collect();
+  let mut out: Vec<String> = Vec::with_capacity(lines.len());
+  let mut i = 0usize;
+  let mut converted = 0usize;
+  while i < lines.len() {
+    let trimmed = lines[i].trim_start();
+    if trimmed.starts_with(LEGACY_PENDING_TODO_PREFIX)
+      || trimmed.starts_with("> **TODO: Pending**")
+    {
+      let start = i;
+      i += 1;
+      while i < lines.len() && lines[i].trim_start().starts_with('>') {
+        i += 1;
+      }
+      // Ensure blank line before <details> if preceded by non-empty line (e.g. `> **Source**: ...` without gap)
+      if let Some(prev) = out.last() {
+        if !prev.trim().is_empty() {
+          out.push(String::new());
+        }
+      }
+      let details_md = legacy_blockquote_lines_to_details(&lines[start..i]);
+      out.push(details_md);
+      converted += 1;
+      if i < lines.len() && !lines[i].trim().is_empty() {
+        out.push(String::new());
+      }
+    } else {
+      out.push(lines[i].to_string());
+      i += 1;
+    }
+  }
+  let res = out.join("\n");
+  (res, converted)
+}
+
+/// Remove a `<details><summary>TODO: Pending</summary>` block (or legacy
+/// `> **TODO: Pending details**` blockquote) from `text`.
 /// Returns `(stripped_text, removed_block_if_present)`.
 pub fn strip_pending_todo(text: &str) -> (String, Option<String>) {
+  if let Some(block) = find_pending_todo_block(text) {
+    let map = CharMap::new(text);
+    let raw_block = text[map.byte_index(block.start)..map.byte_index(block.end)].to_string();
+    let before = text[..map.byte_index(block.start)].trim_end().to_string();
+    let after = text[map.byte_index(block.end)..]
+      .trim_start_matches('\n')
+      .to_string();
+    let mut stripped = if !before.is_empty() && !after.is_empty() {
+      format!("{before}\n\n{after}")
+    } else if !before.is_empty() {
+      before
+    } else {
+      after
+    };
+    stripped = stripped.trim_end().to_string();
+    if text.ends_with('\n') && !stripped.is_empty() {
+      stripped.push('\n');
+    }
+    return (stripped, Some(raw_block));
+  }
+
   let lines: Vec<&str> = text.split('\n').collect();
-  let Some(start) = lines
-    .iter()
-    .position(|ln| ln.trim_start().starts_with(PENDING_TODO_PREFIX))
-  else {
+  let Some(start) = lines.iter().position(|ln| {
+    let t = ln.trim_start();
+    t.starts_with(LEGACY_PENDING_TODO_PREFIX) || t.starts_with("> **TODO: Pending**")
+  }) else {
     return (text.to_string(), None);
   };
   let mut end = start + 1;
@@ -1537,9 +1685,9 @@ pub fn strip_pending_todo(text: &str) -> (String, Option<String>) {
   (out, Some(removed))
 }
 
-/// Insert or replace the `> **TODO: Pending details**` block in Markdown body
-/// `content`, placing it immediately after any leading `> **Source**` blockquote
-/// or at the top of the body otherwise. Returns `(new_content, block_md)`.
+/// Insert or replace the `<details><summary>TODO: Pending</summary>` block in
+/// Markdown body `content`, placing it immediately after any leading `> **Source**`
+/// blockquote or at the top of the body otherwise. Returns `(new_content, block_md)`.
 pub fn set_pending_todo_in_text(
   content: &str,
   done_summary: &str,
@@ -1578,7 +1726,7 @@ pub fn set_pending_todo_in_text(
   (out, block)
 }
 
-/// Insert or update the `> **TODO: Pending details**` block in the file at
+/// Insert or update the `<details><summary>TODO: Pending</summary>` block in the file at
 /// `path`, preserving frontmatter verbatim.
 pub fn set_pending_todo(
   path: &Path,
@@ -1607,7 +1755,7 @@ pub fn set_pending_todo(
   }
 }
 
-/// Remove any `> **TODO: Pending details**` block from the file at `path`.
+/// Remove any `TODO: Pending` block from the file at `path`.
 pub fn remove_pending_todo(path: &Path, dry_run: bool) -> Result<bool> {
   if !path.exists() {
     return Ok(false);
@@ -1629,7 +1777,8 @@ pub fn remove_pending_todo(path: &Path, dry_run: bool) -> Result<bool> {
 }
 
 /// Idempotently add an item bullet to an `_index.md`'s
-/// `> **TODO: Pending details**` blockquote, preserving frontmatter verbatim.
+/// `<details><summary>TODO: Pending</summary>` block (converting any legacy
+/// `> **TODO: Pending details**` blockquote in-place), preserving frontmatter verbatim.
 /// Returns `true` if a new bullet was inserted (or would be under `dry_run`).
 pub fn add_index_pending_todo(
   index_path: &Path,
@@ -1641,46 +1790,64 @@ pub fn add_index_pending_todo(
   if item.is_empty() {
     return Err(MdError::msg("item_name must be non-empty".to_string()));
   }
-  let bullet = format!("> - `{item}` — {}; see file top.", note.trim());
+  let bullet = format!("- `{item}` — {}; see file top.", note.trim());
   let raw = if index_path.exists() {
     read_raw_cleaned(index_path)?
   } else {
     String::new()
   };
   let split = split_raw_md(&raw);
+  let (migrated_body, _) = convert_legacy_pending_todo_blockquotes(&split.body);
   let item_needle = format!("`{item}`");
-  if split.body.contains(PENDING_TODO_PREFIX) && split.body.contains(&item_needle) {
-    return Ok(false);
-  }
-  let new_body = if let Some(start) = split
-    .body
-    .lines()
-    .position(|ln| ln.trim_start().starts_with(PENDING_TODO_PREFIX))
-  {
-    let mut lines: Vec<String> = split.body.lines().map(str::to_string).collect();
-    let mut end = start + 1;
-    while end < lines.len() && lines[end].trim_start().starts_with('>') {
-      end += 1;
+  if let Some(existing) = find_pending_todo_block(&migrated_body) {
+    if existing.body.contains(&item_needle) {
+      return Ok(false);
     }
-    let insert_at = (start..end)
-      .find(|&idx| lines[idx].trim_start().starts_with("> Remove"))
-      .unwrap_or(end);
-    lines.insert(insert_at, bullet);
-    let mut joined = lines.join("\n");
-    if !joined.ends_with('\n') {
-      joined.push('\n');
+    let mut inner_lines: Vec<String> = existing.body.lines().map(str::to_string).collect();
+    let insert_at = inner_lines
+      .iter()
+      .position(|ln| {
+        let t = ln.trim_start();
+        t.starts_with("Remove ") || t.starts_with("- Remove ")
+      })
+      .unwrap_or(inner_lines.len());
+    // Ensure we insert inside the bullet list cleanly
+    let mut pos = insert_at;
+    while pos > 0 && inner_lines[pos - 1].trim().is_empty() {
+      pos -= 1;
     }
-    joined
-  } else {
-    let block = format!(
-      "{PENDING_TODO_PREFIX} — paid-LLM proofreading pending for:\n{bullet}\n> Remove when the pending pass is completed; details in each file.\n"
+    inner_lines.insert(pos, bullet);
+    let new_inner = inner_lines.join("\n");
+    let new_block = Detail::new(Some(PENDING_TODO_SUMMARY.to_string()), new_inner)
+      .to_md_html(None)
+      .expect("Detail with a title renders");
+    let map = CharMap::new(&migrated_body);
+    let new_body = format!(
+      "{}{}{}",
+      &migrated_body[..map.byte_index(existing.start)],
+      new_block,
+      &migrated_body[map.byte_index(existing.end)..]
     );
-    let trimmed = split.body.trim_end();
-    if trimmed.is_empty() {
-      block
-    } else {
-      format!("{trimmed}\n\n{block}")
+    if !dry_run {
+      let mut out = format!("{}{new_body}", split.fm_prefix);
+      if !out.ends_with('\n') {
+        out.push('\n');
+      }
+      write_raw(index_path, &out)?;
     }
+    return Ok(true);
+  }
+  let inner = format!(
+    "Paid-LLM proofreading pending for:\n\n{bullet}\n\nRemove when the pending pass is completed; details in each file."
+  );
+  let block = Detail::new(Some(PENDING_TODO_SUMMARY.to_string()), inner)
+    .to_md_html(None)
+    .expect("Detail with a title renders");
+  let trimmed = migrated_body.trim_end();
+  let new_body = if trimmed.is_empty() {
+    format!("{block}\n")
+  } else {
+    format!("{trimmed}\n\n{block}\n")
   };
   if !dry_run {
     let mut out = format!("{}{new_body}", split.fm_prefix);
@@ -5755,6 +5922,15 @@ mod tests {
     assert!(remove_pending_todo(&fp, false).unwrap());
     assert!(!remove_pending_todo(&fp, false).unwrap());
     assert!(!std::fs::read_to_string(&fp).unwrap().contains(PENDING_TODO_PREFIX));
+
+    // Legacy blockquote migration in both doc and _index.md
+    let legacy_doc = "+++\ntitle = \"Leg\"\n+++\n\n> **Source**: `vv-pdfs:x.pdf`\n\n> **TODO: Pending details** — paid-LLM proofreading pending (do not treat as fully proofread).\n>\n> - Done: OCR only.\n> - Pending: proofread.\n> Remove this block only when the pending pass is completed.\n\nBody.\n";
+    let (migrated, count) = convert_legacy_pending_todo_blockquotes(legacy_doc);
+    assert_eq!(count, 1);
+    assert!(migrated.contains("<details><summary>TODO: Pending</summary>"));
+    assert!(migrated.contains("Paid-LLM proofreading pending"));
+    assert!(!migrated.contains("> **TODO: Pending details**"));
+    assert_eq!(strip_pending_todo(&migrated).1.is_some(), true);
 
     let idx = dir.join("_index.md");
     std::fs::write(&idx, "+++\ntitle = \"Idx\"\n+++\n\nIntro.\n").unwrap();

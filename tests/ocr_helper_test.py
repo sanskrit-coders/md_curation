@@ -597,7 +597,7 @@ def test_clean_raw_ocr_for_ingest_and_pending_todo_lifecycle(tmp_path):
   )
   set_pending_todo(doc_path, pending_summary="Sanskrit proofread pending.")
   txt = doc_path.read_text(encoding="utf-8")
-  assert txt.find("> **Source**:") < txt.find("> **TODO: Pending details**") < txt.find("Stray Heading")
+  assert txt.find("> **Source**:") < txt.find("<details><summary>TODO: Pending</summary>") < txt.find("Stray Heading")
   rep = audit_proofread_dir(tmp_path, strict_markers=False, check_headings=True)
   assert rep["doc.md"]["ok"] is True
 
@@ -610,7 +610,7 @@ def test_clean_raw_ocr_for_ingest_and_pending_todo_lifecycle(tmp_path):
   assert add_index_pending_todo(idx, "doc.md", "proofread pending") is False
   assert add_index_pending_todo(idx, "doc2.md", "headings pending") is True
   idx_txt = idx.read_text(encoding="utf-8")
-  assert idx_txt.count("> **TODO: Pending details**") == 1
+  assert idx_txt.count("<details><summary>TODO: Pending</summary>") == 1
   assert "`doc.md`" in idx_txt and "`doc2.md`" in idx_txt
 
 
