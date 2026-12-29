@@ -213,3 +213,9 @@ def test_find_headings_split_raw_sections_strip_and_bold():
 
     assert section_helper.bold_to_headings("**(Subhead)**\nBody", strip_parens=True) == "## Subhead\nBody"
     assert section_helper.bold_to_headings("**Subhead**\nBody") == "## Subhead\nBody"
+
+
+def test_replace_standalone_dash_lines_with_underscores():
+    md = "---\ntitle: A\n---\nPara\n---\n-\n----  \n- item\n| --- |\n```\n---\n```\n"
+    expected = "---\ntitle: A\n---\nPara\n_____\n_____\n_____\n- item\n| --- |\n```\n---\n```\n"
+    assert section_helper.replace_standalone_dash_lines_with_underscores(md) == expected

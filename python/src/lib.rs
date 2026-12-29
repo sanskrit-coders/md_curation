@@ -2211,6 +2211,11 @@ fn convert_heading_style(text: &str, dash: &str, equals: &str) -> String {
 }
 
 #[pyfunction]
+fn replace_standalone_dash_lines_with_underscores(text: &str) -> String {
+  md_curation::content_processor::section_helper::replace_standalone_dash_lines_with_underscores(text)
+}
+
+#[pyfunction]
 fn get_sections(content: &str) -> (Vec<String>, Vec<Section>) {
   let (till, secs) = md_curation::content_processor::section_helper::get_sections(content);
   (till, secs.iter().map(to_py_section).collect())
@@ -8220,6 +8225,7 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
   m.add_function(wrap_pyfunction!(get_lines_till_section, m)?)?;
   m.add_function(wrap_pyfunction!(reduce_section_depth, m)?)?;
   m.add_function(wrap_pyfunction!(convert_heading_style, m)?)?;
+  m.add_function(wrap_pyfunction!(replace_standalone_dash_lines_with_underscores, m)?)?;
   m.add_function(wrap_pyfunction!(get_sections, m)?)?;
   m.add_function(wrap_pyfunction!(get_section, m)?)?;
   m.add_function(wrap_pyfunction!(repeat_sections_to_bold, m)?)?;

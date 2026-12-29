@@ -15,6 +15,7 @@ RawSection = _core.RawSection
 get_lines_till_section = _core.get_lines_till_section
 reduce_section_depth = _core.reduce_section_depth
 convert_heading_style = _core.convert_heading_style
+replace_standalone_dash_lines_with_underscores = _core.replace_standalone_dash_lines_with_underscores
 get_sections = _core.get_sections
 get_section = _core.get_section
 repeat_sections_to_bold = _core.repeat_sections_to_bold

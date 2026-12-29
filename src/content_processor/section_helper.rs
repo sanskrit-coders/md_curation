@@ -1229,6 +1229,74 @@ pub fn format_section(title: &str, body: &str, level: usize) -> String {
   }
 }
 
+/// Replace standalone `-+` lines (`-`, `--`, `---`, `----`, ...) outside YAML
+/// frontmatter and fenced code blocks with `_____` so they are never parsed as
+/// Setext H2 faux headings or noisy horizontal rules.
+pub fn replace_standalone_dash_lines_with_underscores(text: &str) -> String {
+  static STANDALONE_DASH_RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+  let dash_re = STANDALONE_DASH_RE.get_or_init(|| Regex::new(r"^[ \t]*-+[ \t]*$").unwrap());
+  let lines: Vec<&str> = text.split('\n').collect();
+  let mut out: Vec<String> = Vec::with_capacity(lines.len());
+  let mut in_yaml_fm = false;
+  let mut in_fence: Option<char> = None;
+
+  for (i, raw_line) in lines.iter().enumerate() {
+    let has_cr = raw_line.ends_with('\r');
+    let line = if has_cr { &raw_line[..raw_line.len() - 1] } else { *raw_line };
+    let trimmed = line.trim();
+
+    if i == 0 && trimmed == "---" {
+      in_yaml_fm = true;
+      out.push((*raw_line).to_string());
+      continue;
+    }
+    if in_yaml_fm {
+      if trimmed == "---" {
+        in_yaml_fm = false;
+      }
+      out.push((*raw_line).to_string());
+      continue;
+    }
+    if let Some(fence_ch) = in_fence {
+      if (fence_ch == '`' && trimmed.starts_with("```"))
+        || (fence_ch == '~' && trimmed.starts_with("~~~"))
+      {
+        in_fence = None;
+      }
+      out.push((*raw_line).to_string());
+      continue;
+    }
+    if trimmed.starts_with("```") {
+      in_fence = Some('`');
+      out.push((*raw_line).to_string());
+      continue;
+    }
+    if trimmed.starts_with("~~~") {
+      in_fence = Some('~');
+      out.push((*raw_line).to_string());
+      continue;
+    }
+    if dash_re.is_match(line) {
+      out.push(if has_cr { "_____\r".to_string() } else { "_____".to_string() });
+    } else {
+      out.push((*raw_line).to_string());
+    }
+  }
+  out.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+  use super::replace_standalone_dash_lines_with_underscores;
+
+  #[test]
+  fn test_replace_standalone_dash_lines_with_underscores() {
+    let input = "---\ntitle: Foo\n---\nhello\n---\nworld\n-\n----  \n- bullet\n| --- |\n```\n---\n```\n";
+    let expected = "---\ntitle: Foo\n---\nhello\n_____\nworld\n_____\n_____\n- bullet\n| --- |\n```\n---\n```\n";
+    assert_eq!(replace_standalone_dash_lines_with_underscores(input), expected);
+  }
+}
+
 #[allow(dead_code)]
 fn _text_utils_ref() -> &'static str {
   let _ = text_utils::word_count("");
