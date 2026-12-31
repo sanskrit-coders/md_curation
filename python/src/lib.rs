@@ -8167,6 +8167,41 @@ fn vp_main_cli(args: Vec<String>) -> PyResult<i32> {
   conv(md_curation::content_processor::vp_helper::main_cli(&args))
 }
 
+#[pyfunction]
+fn vp_audit_missing_vp_in_text(py: Python<'_>, text: &str, path: &str) -> PyResult<Vec<Py<PyAny>>> {
+  let findings = md_curation::content_processor::vp_helper::audit_missing_vp_in_text(text, path);
+  let mut out = Vec::with_capacity(findings.len());
+  for f in findings {
+    let d = PyDict::new(py);
+    d.set_item("file", &f.file)?;
+    d.set_item("line", f.line)?;
+    d.set_item("kind", &f.kind)?;
+    d.set_item("transition", &f.transition)?;
+    d.set_item("overlap", f.overlap)?;
+    d.set_item("preview", &f.preview)?;
+    out.push(d.into_py_any(py).expect("into_py_any"));
+  }
+  Ok(out)
+}
+
+#[pyfunction]
+fn vp_audit_missing_vp_paths(py: Python<'_>, paths: Vec<String>) -> PyResult<Vec<Py<PyAny>>> {
+  let bufs: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+  let findings = conv(md_curation::content_processor::vp_helper::audit_missing_vp_paths(&bufs))?;
+  let mut out = Vec::with_capacity(findings.len());
+  for f in findings {
+    let d = PyDict::new(py);
+    d.set_item("file", &f.file)?;
+    d.set_item("line", f.line)?;
+    d.set_item("kind", &f.kind)?;
+    d.set_item("transition", &f.transition)?;
+    d.set_item("overlap", f.overlap)?;
+    d.set_item("preview", &f.preview)?;
+    out.push(d.into_py_any(py).expect("into_py_any"));
+  }
+  Ok(out)
+}
+
 #[pymodule]
 fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
   let patterns_mod = patterns_module(m.py())?;
@@ -8582,6 +8617,8 @@ fn _core(m: &Bound<'_, PyModule>) -> PyResult<()> {
   m.add_function(wrap_pyfunction!(vp_parse_edited_vp_blocks, m)?)?;
   m.add_function(wrap_pyfunction!(vp_apply_vp_blocks, m)?)?;
   m.add_function(wrap_pyfunction!(vp_main_cli, m)?)?;
+  m.add_function(wrap_pyfunction!(vp_audit_missing_vp_in_text, m)?)?;
+  m.add_function(wrap_pyfunction!(vp_audit_missing_vp_paths, m)?)?;
   m.add_function(wrap_pyfunction!(order_metadata, m)?)?;
   m.add_function(wrap_pyfunction!(has_toml_frontmatter, m)?)?;
   m.add_function(wrap_pyfunction!(parse_frontmatter_and_body, m)?)?;

@@ -25,10 +25,11 @@
 //!   the PyO3/binary layer prints/errors as usual. Argparse error exits
 //!   (exit code 2) become [`MdError::msg`] here instead.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use regex::Regex;
+use serde::Serialize;
 
 use crate::content_processor::ocr_helper::{self, ValidateOptions};
 use crate::error::{MdError, Result};
@@ -734,8 +735,451 @@ pub fn main_cli(args: &[String]) -> Result<i32> {
       println!("VERIFIED {total} मूलम् blocks across {} files: 100% intact", files.len());
       Ok(0)
     }
+    "audit-missing-vp" => {
+      let targets: Vec<PathBuf> = args.iter().skip(1).map(PathBuf::from).collect();
+      if targets.is_empty() {
+        return Err(MdError::msg("audit-missing-vp: missing target path(s)"));
+      }
+      let findings = audit_missing_vp_paths(&targets)?;
+      for f in &findings {
+        println!("[{} {} ov={:.2}] {}:{} :: {}", f.kind, f.transition, f.overlap, f.file, f.line, f.preview);
+      }
+      println!("TOTAL missing-VP findings: {}", findings.len());
+      Ok(0)
+    }
     other => Err(MdError::msg(format!("invalid choice: '{other}'"))),
   }
+}
+
+/// Finding emitted by [`audit_missing_vp_in_text`] / [`audit_missing_vp_paths`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MissingVpFinding {
+  pub file: String,
+  pub line: usize,
+  /// `"bare_before_tika_matches_mula"`, `"bare_before_tika_other"`, or `"bare_verse_between_blocks"`.
+  pub kind: String,
+  pub transition: String,
+  pub overlap: f64,
+  pub preview: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum TopBlockKind {
+  None,
+  Vp,
+  SarvaInc,
+  Tika,
+  Mula,
+  Avat,
+  Other,
+}
+
+enum TopSeg {
+  Text { start: usize, end: usize },
+  Block { start: usize, end: usize, kind: TopBlockKind },
+}
+
+fn find_frontmatter_end_bytes(s: &str) -> usize {
+  let bytes = s.as_bytes();
+  let delim = if bytes.starts_with(b"+++\n") || bytes.starts_with(b"+++\r\n") {
+    "+++"
+  } else if bytes.starts_with(b"---\n") || bytes.starts_with(b"---\r\n") {
+    "---"
+  } else {
+    return 0;
+  };
+  let mut i = delim.len();
+  while i < s.len() {
+    if let Some(nl) = s[i..].find('\n') {
+      let line_start = i + nl + 1;
+      let rest = &s[line_start..];
+      if rest.starts_with(delim) {
+        let after = line_start + delim.len();
+        if let Some(nl2) = s[after..].find('\n') {
+          return after + nl2 + 1;
+        }
+        return s.len();
+      }
+      i = line_start;
+    } else {
+      break;
+    }
+  }
+  0
+}
+
+fn is_html_tag_boundary(b: u8) -> bool {
+  matches!(b, b'>' | b' ' | b'\t' | b'\n' | b'\r' | b'/')
+}
+
+fn classify_top_block(tag: &str, hdr: &str, open_tag: &str) -> TopBlockKind {
+  if tag == "details" {
+    if let Some(s1) = hdr.find("<summary>") {
+      let after = &hdr[s1 + "<summary>".len()..];
+      if let Some(s2) = after.find("</summary>") {
+        let sum = after[..s2].trim();
+        if sum.contains("विश्वास-प्रस्तुति") {
+          return TopBlockKind::Vp;
+        }
+        if sum.contains("सर्वाष् टीकाः") || sum.contains("सर्वाः टीकाः") {
+          return TopBlockKind::Tika;
+        }
+        if sum.contains("सर्वा अवतारिकाः") {
+          return TopBlockKind::Avat;
+        }
+        if sum == "मूलम्"
+          || sum.starts_with("मूलम् ")
+          || sum.starts_with("मूलम्-")
+          || sum.starts_with("मूलम्(")
+        {
+          return TopBlockKind::Mula;
+        }
+      }
+    }
+    TopBlockKind::Other
+  } else {
+    if open_tag.contains("js_include") {
+      if open_tag.contains("विश्वास-प्रस्तुति") || open_tag.contains("vishvAsa-prastutiH") {
+        return TopBlockKind::Vp;
+      }
+      if open_tag.contains("सर्वाष् टीकाः") || open_tag.contains("sarvASh_TIkAH") {
+        return TopBlockKind::Tika;
+      }
+      if open_tag.contains("sarva-prastutiH") {
+        return TopBlockKind::SarvaInc;
+      }
+    }
+    TopBlockKind::Other
+  }
+}
+
+fn parse_top_level_segments(s: &str, start_pos: usize) -> Vec<TopSeg> {
+  let bytes = s.as_bytes();
+  let n = bytes.len();
+  let mut segs = Vec::new();
+  let mut d_depth: usize = 0;
+  let mut div_depth: usize = 0;
+  let mut cur = start_pos;
+  let mut blk_start: Option<usize> = None;
+  let mut blk_kind = TopBlockKind::Other;
+
+  let mut i = start_pos;
+  while i < n {
+    if bytes[i] == b'<' {
+      let mut j = i + 1;
+      let is_close = j < n && bytes[j] == b'/';
+      if is_close {
+        j += 1;
+      }
+      let tag = if j + 7 <= n
+        && bytes[j..j + 7].eq_ignore_ascii_case(b"details")
+        && (j + 7 == n || is_html_tag_boundary(bytes[j + 7]))
+      {
+        Some("details")
+      } else if j + 3 <= n
+        && bytes[j..j + 3].eq_ignore_ascii_case(b"div")
+        && (j + 3 == n || is_html_tag_boundary(bytes[j + 3]))
+      {
+        Some("div")
+      } else {
+        None
+      };
+      if let Some(t) = tag {
+        if let Some(gt_rel) = s[j..].find('>') {
+          let tag_end = j + gt_rel + 1;
+          if d_depth == 0 && div_depth == 0 && !is_close {
+            if i > cur {
+              segs.push(TopSeg::Text { start: cur, end: i });
+            }
+            blk_start = Some(i);
+            let mut he = (i + 320).min(n);
+            while he < n && !s.is_char_boundary(he) {
+              he += 1;
+            }
+            blk_kind = classify_top_block(t, &s[i..he], &s[i..tag_end]);
+          }
+          if t == "details" {
+            if is_close {
+              d_depth = d_depth.saturating_sub(1);
+            } else {
+              d_depth += 1;
+            }
+          } else if is_close {
+            div_depth = div_depth.saturating_sub(1);
+          } else {
+            div_depth += 1;
+          }
+          if d_depth == 0 && div_depth == 0 && is_close {
+            if let Some(bs) = blk_start.take() {
+              segs.push(TopSeg::Block { start: bs, end: tag_end, kind: blk_kind.clone() });
+              cur = tag_end;
+            }
+          }
+          i = tag_end;
+          continue;
+        }
+      }
+    }
+    i += 1;
+  }
+  if d_depth == 0 && div_depth == 0 && cur < n {
+    segs.push(TopSeg::Text { start: cur, end: n });
+  }
+  segs
+}
+
+fn is_vp_audit_meta_line(line: &str) -> bool {
+  let s = line.trim();
+  s.is_empty()
+    || s.starts_with('#')
+    || s.starts_with("____")
+    || s.starts_with("---")
+    || s.starts_with("***")
+    || s.starts_with("===")
+    || s.starts_with("<!--")
+    || s.starts_with("![")
+    || s.starts_with("<img")
+    || s.starts_with("<hr")
+    || s.starts_with("<br")
+    || s.starts_with("<audio")
+    || s.starts_with("<iframe")
+    || s.starts_with("<script")
+    || s.starts_with("<style")
+    || s.starts_with("{{")
+    || s.starts_with('|')
+    || s.starts_with("> **Source**")
+    || s.starts_with("[^")
+}
+
+fn non_meta_gap_text(seg: &str) -> String {
+  seg
+    .lines()
+    .filter(|ln| !is_vp_audit_meta_line(ln))
+    .map(str::trim)
+    .collect::<Vec<_>>()
+    .join("\n")
+}
+
+fn has_devanagari_letter(s: &str) -> bool {
+  s.chars().any(|c| ('\u{0905}'..='\u{0939}').contains(&c))
+}
+
+fn has_vedic_svara_mark(s: &str) -> bool {
+  s.chars().any(|c| c == '\u{0951}' || c == '\u{0952}' || ('\u{1CD0}'..='\u{1CFF}').contains(&c))
+}
+
+fn strip_vp_plusplus_glosses(s: &str) -> String {
+  let mut out = String::with_capacity(s.len());
+  let mut rest = s;
+  while let Some(a) = rest.find("+++(") {
+    out.push_str(&rest[..a]);
+    let after = &rest[a + 4..];
+    if let Some(b) = after.find(")+++") {
+      rest = &after[b + 4..];
+    } else {
+      rest = after;
+    }
+  }
+  out.push_str(rest);
+  out
+}
+
+fn deva_core_letters(s: &str) -> String {
+  strip_vp_plusplus_glosses(s)
+    .chars()
+    .filter(|&c| {
+      ('\u{0905}'..='\u{0939}').contains(&c)
+        || ('\u{093E}'..='\u{094D}').contains(&c)
+        || c == '\u{0902}'
+        || c == '\u{0903}'
+    })
+    .collect()
+}
+
+fn extract_mula_from_block(block: &str) -> Option<String> {
+  let needle = "<summary>मूलम्";
+  let mut pos = 0;
+  while let Some(idx) = block[pos..].find(needle) {
+    let abs = pos + idx;
+    let after_sum_start = &block[abs + "<summary>".len()..];
+    if let Some(end_sum) = after_sum_start.find("</summary>") {
+      let title = &after_sum_start[..end_sum];
+      if !title.contains("संयुक्त") {
+        let body_start = abs + "<summary>".len() + end_sum + "</summary>".len();
+        if let Some(close) = block[body_start..].find("</details>") {
+          return Some(block[body_start..body_start + close].to_string());
+        }
+      }
+    }
+    pos = abs + needle.len();
+  }
+  None
+}
+
+fn deva_trigram_containment(a: &str, b: &str) -> f64 {
+  let ca: Vec<char> = deva_core_letters(a).chars().collect();
+  let cb: Vec<char> = deva_core_letters(b).chars().collect();
+  if ca.len() < 4 || cb.len() < 4 {
+    if ca.is_empty() || cb.is_empty() {
+      return 0.0;
+    }
+    let sa: String = ca.into_iter().collect();
+    let sb: String = cb.into_iter().collect();
+    return if sa == sb || sb.contains(&sa) || sa.contains(&sb) { 1.0 } else { 0.0 };
+  }
+  let set_a: HashSet<(char, char, char)> = ca.windows(3).map(|w| (w[0], w[1], w[2])).collect();
+  let set_b: HashSet<(char, char, char)> = cb.windows(3).map(|w| (w[0], w[1], w[2])).collect();
+  let inter = set_a.intersection(&set_b).count();
+  let min_sz = set_a.len().min(set_b.len()).max(1);
+  inter as f64 / min_sz as f64
+}
+
+fn vp_preview(s: &str, max_chars: usize) -> String {
+  let flat = s.replace('\n', " / ");
+  let mut out = String::new();
+  for (i, c) in flat.chars().enumerate() {
+    if i >= max_chars {
+      out.push('…');
+      break;
+    }
+    out.push(c);
+  }
+  out
+}
+
+/// Audit a single Markdown document for missing `<details open><summary>विश्वास-प्रस्तुतिः</summary>`
+/// wrappers (bare presentation text before `सर्वाष् टीकाः`/`मूलम्`, stray bare text splitting
+/// `सर्वाष् टीकाः`, or unwrapped Devanagari verses with `॥` sitting between top-level blocks).
+pub fn audit_missing_vp_in_text(text: &str, path: &str) -> Vec<MissingVpFinding> {
+  if !text.contains("विश्वास-प्रस्तुति") {
+    return Vec::new();
+  }
+  let fm_end = find_frontmatter_end_bytes(text);
+  let segs = parse_top_level_segments(text, fm_end);
+  let vp_cnt = segs
+    .iter()
+    .filter(|sg| matches!(sg, TopSeg::Block { kind: TopBlockKind::Vp, .. }))
+    .count();
+  if vp_cnt == 0 {
+    return Vec::new();
+  }
+
+  let mut findings = Vec::new();
+  let mut prev_kind = TopBlockKind::None;
+  let mut prev_text = String::new();
+  let mut prev_text_start = 0usize;
+
+  for (idx, seg) in segs.iter().enumerate() {
+    match seg {
+      TopSeg::Text { start, end } => {
+        let body = non_meta_gap_text(&text[*start..*end]);
+        let next_is_tika_or_mula = matches!(
+          segs.get(idx + 1),
+          Some(TopSeg::Block { kind: TopBlockKind::Tika | TopBlockKind::Mula, .. })
+        );
+        if !body.is_empty()
+          && has_devanagari_letter(&body)
+          && !next_is_tika_or_mula
+          && prev_kind != TopBlockKind::None
+          && matches!(segs.get(idx + 1), Some(TopSeg::Block { .. }))
+          && body.contains('॥')
+          && !body.trim_start().starts_with("इति ")
+          && !body.trim_start().starts_with("॥ इति")
+        {
+          let line_no = text[..*start].matches('\n').count() + 1;
+          let nxt_str = match segs.get(idx + 1) {
+            Some(TopSeg::Block { kind, .. }) => format!("{kind:?}"),
+            _ => "EOF".to_string(),
+          };
+          findings.push(MissingVpFinding {
+            file: path.to_string(),
+            line: line_no,
+            kind: "bare_verse_between_blocks".to_string(),
+            transition: format!("{prev_kind:?}->{nxt_str}"),
+            overlap: -1.0,
+            preview: vp_preview(&body, 110),
+          });
+        }
+        prev_text = body;
+        prev_text_start = *start;
+      }
+      TopSeg::Block { start, end, kind } => {
+        if matches!(kind, TopBlockKind::Tika | TopBlockKind::Mula)
+          && !matches!(prev_kind, TopBlockKind::Vp | TopBlockKind::SarvaInc)
+          && !prev_text.is_empty()
+          && has_devanagari_letter(&prev_text)
+        {
+          let blk_str = &text[*start..*end];
+          let ov = extract_mula_from_block(blk_str)
+            .map(|m| deva_trigram_containment(&prev_text, &m))
+            .unwrap_or(-1.0);
+          let line_no = text[..prev_text_start].matches('\n').count() + 1;
+          if ov >= 0.35 || prev_text.contains("+++(") {
+            findings.push(MissingVpFinding {
+              file: path.to_string(),
+              line: line_no,
+              kind: "bare_before_tika_matches_mula".to_string(),
+              transition: format!("{prev_kind:?}->{kind:?}"),
+              overlap: ov,
+              preview: vp_preview(&prev_text, 110),
+            });
+          } else if prev_kind != TopBlockKind::None || has_vedic_svara_mark(&prev_text) {
+            findings.push(MissingVpFinding {
+              file: path.to_string(),
+              line: line_no,
+              kind: "bare_before_tika_other".to_string(),
+              transition: format!("{prev_kind:?}->{kind:?}"),
+              overlap: ov,
+              preview: vp_preview(&prev_text, 110),
+            });
+          }
+        }
+        prev_kind = kind.clone();
+        prev_text.clear();
+      }
+    }
+  }
+  findings
+}
+
+fn collect_vp_audit_md_files(dir: &Path, out: &mut Vec<PathBuf>) {
+  let rd = match std::fs::read_dir(dir) {
+    Ok(r) => r,
+    Err(_) => return,
+  };
+  for ent in rd.flatten() {
+    let p = ent.path();
+    let ns = ent.file_name().to_string_lossy().to_string();
+    if p.is_dir() {
+      if matches!(ns.as_str(), ".git" | "vishvAsa-prastutiH" | "mUlam" | "sarvASh_TIkAH") {
+        continue;
+      }
+      collect_vp_audit_md_files(&p, out);
+    } else if ns.ends_with(".md") && ns != "_index.md" && ns != "file_list.md" {
+      out.push(p);
+    }
+  }
+}
+
+/// Recursively audit one or more Markdown files/directories for missing `विश्वास-प्रस्तुतिः` wrappers.
+pub fn audit_missing_vp_paths(paths: &[PathBuf]) -> Result<Vec<MissingVpFinding>> {
+  let mut files = Vec::new();
+  for p in paths {
+    if p.is_dir() {
+      collect_vp_audit_md_files(p, &mut files);
+    } else if p.is_file() {
+      files.push(p.clone());
+    }
+  }
+  files.sort();
+  let mut all = Vec::new();
+  for f in files {
+    if let Ok(txt) = std::fs::read_to_string(&f) {
+      let path_str = f.to_string_lossy();
+      all.extend(audit_missing_vp_in_text(&txt, &path_str));
+    }
+  }
+  Ok(all)
 }
 
 fn two_args<'a>(args: &'a [String], cmd: &str) -> Result<(&'a str, &'a str)> {
@@ -997,5 +1441,37 @@ title = "०१ प्रथमः सर्गः"
       extract_mulam_blocks("<details><summary>मूलम् - 1</summary>\n\nabc\n\n</details>"),
       vec!["abc".to_string()]
     );
+  }
+
+  #[test]
+  fn audit_missing_vp_detects_bare_before_tika_and_clean_files() {
+    let clean = concat!(
+      "+++\ntitle = \"test\"\n+++\n\n",
+      "<details open><summary>विश्वास-प्रस्तुतिः</summary>\n\n",
+      "प᳓र्व ते राध्यासम् ।\n</details>\n\n",
+      "<details><summary>सर्वाष् टीकाः</summary>\n\n",
+      "<details><summary>मूलम्</summary>\n\nपर्व॑ ते राध्यासम् ।\n</details>\n</details>\n"
+    );
+    assert!(audit_missing_vp_in_text(clean, "clean.md").is_empty());
+
+    let broken = concat!(
+      "+++\ntitle = \"test\"\n+++\n\n",
+      "<details open><summary>विश्वास-प्रस्तुतिः</summary>\n\n",
+      "दे᳓वबर्हिः ।\n</details>\n\n",
+      "<details><summary>सर्वाष् टीकाः</summary>\n\n",
+      "<details><summary>मूलम्</summary>\n\nदेव॑बर्हिः ।\n</details>\n</details>\n\n",
+      "+++(कस्मात्पुनरन्वक्)+++\n",
+      "पर्व॑+++(=प्ररोहस्थानं)+++ ते राध्यासम् ।\n\n",
+      "<details><summary>सर्वाष् टीकाः</summary>\n\n",
+      "<details><summary>मूलम्</summary>\n\nपर्व॑ ते राध्यासम् ।\n</details>\n</details>\n\n",
+      "तद्धितांस्तदभिप्रायान् ऋषीणां मन्त्रदृष्टिषु ॥ ३ ॥\n\n",
+      "<details open><summary>विश्वास-प्रस्तुतिः</summary>\n\n",
+      "न हि कश्चिद् ॥ ४ ॥\n</details>\n"
+    );
+    let findings = audit_missing_vp_in_text(broken, "broken.md");
+    assert_eq!(findings.len(), 2, "expected 2 findings, got {findings:?}");
+    assert_eq!(findings[0].kind, "bare_before_tika_matches_mula");
+    assert!(findings[0].overlap >= 0.99);
+    assert_eq!(findings[1].kind, "bare_verse_between_blocks");
   }
 }

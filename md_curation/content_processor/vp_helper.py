@@ -92,6 +92,16 @@ def apply_vp_blocks(md_path, edited_path, *, proofreader="Gemini 4 Hydrogen", sn
     raise _translate_vp_error(exc) from exc
 
 
+def audit_missing_vp_in_text(text, path="<text>"):
+  return _core.vp_audit_missing_vp_in_text(text, str(path))
+
+
+def audit_missing_vp_paths(paths):
+  if isinstance(paths, (str, Path)):
+    paths = [paths]
+  return _core.vp_audit_missing_vp_paths([str(p) for p in paths])
+
+
 def _build_arg_parser():
   parser = argparse.ArgumentParser(
     description="Dump, apply, snapshot, and verify विश्वास-प्रस्तुतिः blocks safely."
@@ -129,6 +139,9 @@ def _build_arg_parser():
   p_verify = sub.add_parser("verify", help="Verify मूलम् blocks against snapshot JSON")
   p_verify.add_argument("target", help="Markdown file or directory")
   p_verify.add_argument("snapshot_json", help="Snapshot JSON path")
+
+  p_audit = sub.add_parser("audit-missing-vp", help="Audit files/dirs for missing विश्वास-प्रस्तुतिः wrappers")
+  p_audit.add_argument("targets", nargs="+", help="Markdown file(s) or directory(ies)")
 
   return parser
 
@@ -169,6 +182,12 @@ def main(argv=None):
         f, snapshot_path=args.snapshot_json, snapshot_root=root
       )
     print(f"VERIFIED {total} मूलम् blocks across {len(files)} files: 100% intact")
+    return 0
+  if args.cmd == "audit-missing-vp":
+    findings = audit_missing_vp_paths(args.targets)
+    for f in findings:
+      print(f"[{f['kind']} {f['transition']} ov={f['overlap']:.2f}] {f['file']}:{f['line']} :: {f['preview']}")
+    print(f"TOTAL missing-VP findings: {len(findings)}")
     return 0
   return 1
 

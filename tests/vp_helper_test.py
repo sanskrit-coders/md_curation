@@ -155,3 +155,24 @@ def test_cli_workflow(tmp_path):
   assert vp_helper.main(["apply", str(md_file), str(dump_file), "--snapshot", str(snap_file)]) == 0
   assert vp_helper.main(["verify", str(tmp_path), str(snap_file)]) == 0
   assert json.loads(snap_file.read_text(encoding="utf-8"))["01.md"][0].startswith("सीतारामयशोमञ्जु")
+
+
+def test_audit_missing_vp(tmp_path):
+  assert vp_helper.audit_missing_vp_in_text(SAMPLE_MD, "clean.md") == []
+  broken = (
+    '+++\ntitle = "t"\n+++\n\n'
+    '<details open><summary>विश्वास-प्रस्तुतिः</summary>\n\nदेवबर्हिः ।\n</details>\n\n'
+    '<details><summary>सर्वाष् टीकाः</summary>\n\n'
+    '<details><summary>मूलम्</summary>\n\nदेवबर्हिः ।\n</details>\n</details>\n\n'
+    '+++(अवतारिका)+++\nपर्व॑ ते राध्यासम् ।\n\n'
+    '<details><summary>सर्वाष् टीकाः</summary>\n\n'
+    '<details><summary>मूलम्</summary>\n\nपर्व॑ ते राध्यासम् ।\n</details>\n</details>\n'
+  )
+  findings = vp_helper.audit_missing_vp_in_text(broken, "broken.md")
+  assert len(findings) == 1
+  assert findings[0]["kind"] == "bare_before_tika_matches_mula"
+  assert findings[0]["overlap"] >= 0.99
+  p = tmp_path / "broken.md"
+  p.write_text(broken, encoding="utf-8")
+  assert len(vp_helper.audit_missing_vp_paths([tmp_path])) == 1
+  assert vp_helper.main(["audit-missing-vp", str(tmp_path)]) == 0
