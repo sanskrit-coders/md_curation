@@ -216,6 +216,20 @@ def test_llm_proofreading_state_and_proofreader_metadata_lifecycle(tmp_path):
   assert ymeta["proofreader"] == ["Claude Sonnet 4"]
 
 
+def test_llm_state_rejects_markdown_content_as_path(tmp_path, monkeypatch):
+  import pytest
+
+  monkeypatch.chdir(tmp_path)
+  bogus_content = "+++\ntitle = \"Test\"\n+++\n> Source: `a/b/c.pdf`\n"
+  with pytest.raises(ValueError, match="Invalid Markdown file path"):
+    set_llm_proofreading_state(bogus_content, "- Step 1", dry_run=False)
+  with pytest.raises(ValueError, match="Invalid Markdown file path"):
+    get_llm_proofreading_state(bogus_content)
+  with pytest.raises(ValueError, match="Invalid Markdown file path"):
+    set_llm_proofreading_state("<details><summary>LLM proofreading state</summary>a/b</details>", "- Step 1", dry_run=False)
+  assert list(tmp_path.iterdir()) == []
+
+
 def test_audit_proofread_dir_skips_local_and_tracks_state(tmp_path):
   (tmp_path / "_index.md").write_text("+++\ntitle = \"Vol\"\n+++\n", encoding="utf-8")
   (tmp_path / "local").mkdir()

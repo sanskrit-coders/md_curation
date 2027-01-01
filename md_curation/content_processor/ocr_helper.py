@@ -71,8 +71,6 @@ def strip_llm_proofreading_state(text):
 
 def get_llm_proofreading_state(md_file):
   md = _coerce_md_file(md_file)
-  if not os.path.exists(md.file_path):
-    return None
   return _core.ocr_get_llm_proofreading_state_path(md.file_path)
 
 
@@ -83,8 +81,6 @@ def set_llm_proofreading_state(md_file, state_text, dry_run=False):
 
 def remove_llm_proofreading_state(md_file, dry_run=False):
   md = _coerce_md_file(md_file)
-  if not os.path.exists(md.file_path):
-    return False
   return _core.ocr_remove_llm_proofreading_state_path(md.file_path, dry_run)
 
 
@@ -126,8 +122,6 @@ def set_pending_todo(md_file, done_summary="", pending_summary="", dry_run=False
 
 def remove_pending_todo(md_file, dry_run=False):
   md = _coerce_md_file(md_file)
-  if not os.path.exists(md.file_path):
-    return False
   return _core.ocr_remove_pending_todo_path(md.file_path, dry_run)
 
 

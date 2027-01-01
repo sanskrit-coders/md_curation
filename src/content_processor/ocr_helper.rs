@@ -1250,12 +1250,31 @@ fn add_proofreader_to_fm(
   }
 }
 
+fn validate_md_path(path: &Path) -> Result<()> {
+  let s = path.to_string_lossy();
+  let trimmed = s.trim_start();
+  if s.is_empty()
+    || s.contains('\n')
+    || s.contains('\r')
+    || s.contains('\0')
+    || trimmed.starts_with("<details")
+  {
+    let preview: String = s.chars().take(80).collect();
+    return Err(MdError::msg(format!(
+      "Invalid Markdown file path (looks like Markdown text rather than a path; use `*_in_text` for strings): {preview:?}"
+    )));
+  }
+  Ok(())
+}
+
 fn read_raw_cleaned(path: &Path) -> Result<String> {
+  validate_md_path(path)?;
   let raw = std::fs::read_to_string(path)?;
   Ok(clear_bad(&raw))
 }
 
 fn write_raw(path: &Path, text: &str) -> Result<()> {
+  validate_md_path(path)?;
   if let Some(parent) = path.parent() {
     if !parent.as_os_str().is_empty() {
       std::fs::create_dir_all(parent)?;
@@ -1268,6 +1287,7 @@ fn write_raw(path: &Path, text: &str) -> Result<()> {
 /// Read the `LLM proofreading state` details block text from the file at
 /// `path` if present (`None` when the file does not exist or has no block).
 pub fn get_llm_proofreading_state(path: &Path) -> Result<Option<String>> {
+  validate_md_path(path)?;
   if !path.exists() {
     return Ok(None);
   }
@@ -1285,6 +1305,7 @@ pub fn set_llm_proofreading_state(
   state_text: &str,
   dry_run: bool,
 ) -> Result<String> {
+  validate_md_path(path)?;
   if path.exists() {
     let raw = read_raw_cleaned(path)?;
     let split = split_raw_md(&raw);
@@ -1306,6 +1327,7 @@ pub fn set_llm_proofreading_state(
 /// `path`. Returns whether a block was present (nothing is written when
 /// the file is missing or has no block, or under `dry_run`).
 pub fn remove_llm_proofreading_state(path: &Path, dry_run: bool) -> Result<bool> {
+  validate_md_path(path)?;
   if !path.exists() {
     return Ok(false);
   }
@@ -1348,6 +1370,7 @@ pub fn complete_llm_proofreading(
   proofreader_name: &str,
   dry_run: bool,
 ) -> Result<()> {
+  validate_md_path(path)?;
   let name = proofreader_name.trim();
   if name.is_empty() {
     return Err(MdError::msg("proofreader_name must be non-empty".to_string()));
@@ -1734,6 +1757,7 @@ pub fn set_pending_todo(
   pending_summary: &str,
   dry_run: bool,
 ) -> Result<String> {
+  validate_md_path(path)?;
   if path.exists() {
     let raw = read_raw_cleaned(path)?;
     let split = split_raw_md(&raw);
@@ -1757,6 +1781,7 @@ pub fn set_pending_todo(
 
 /// Remove any `TODO: Pending` block from the file at `path`.
 pub fn remove_pending_todo(path: &Path, dry_run: bool) -> Result<bool> {
+  validate_md_path(path)?;
   if !path.exists() {
     return Ok(false);
   }
@@ -1786,6 +1811,7 @@ pub fn add_index_pending_todo(
   note: &str,
   dry_run: bool,
 ) -> Result<bool> {
+  validate_md_path(index_path)?;
   let item = item_name.trim();
   if item.is_empty() {
     return Err(MdError::msg("item_name must be non-empty".to_string()));
@@ -5297,6 +5323,16 @@ mod tests {
     set_llm_proofreading_state(&yaml_path, "- Step 1", false).unwrap();
     complete_llm_proofreading(&yaml_path, "Claude Sonnet 4", false).unwrap();
     assert_eq!(proofreaders_of(&yaml_path), strs(&["Claude Sonnet 4"]));
+
+    // Passing Markdown text instead of a file path must fail without creating directories.
+    let bogus_toml_content = dir.join("+++\ntitle = \"Test\"\n+++\n> Source: a/b/c.pdf\n");
+    assert!(set_llm_proofreading_state(&bogus_toml_content, "- Step 1", false).is_err());
+    assert!(get_llm_proofreading_state(&bogus_toml_content).is_err());
+    assert!(complete_llm_proofreading(&bogus_toml_content, "Gemini", false).is_err());
+    let bogus_details = dir.join("<details><summary>LLM proofreading state</summary>\n\n- a/b\n</details>");
+    assert!(set_llm_proofreading_state(&bogus_details, "- Step 1", false).is_err());
+    assert!(!dir.join("+++\ntitle = \"Test\"\n+++\n> Source: a").exists());
+    assert!(!dir.join("<details><summary>LLM proofreading state<").exists());
     let _ = fs::remove_dir_all(&dir);
   }
 

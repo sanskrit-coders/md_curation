@@ -544,6 +544,15 @@ impl MdFile {
   }
 
   fn write_file(&self, text: &str, dry_run: bool) -> Result<()> {
+    if self.file_path.is_empty()
+      || self.file_path.contains(['\n', '\r', '\0'])
+      || self.file_path.trim_start().starts_with("<details")
+    {
+      let preview: String = self.file_path.chars().take(80).collect();
+      return Err(MdError::msg(format!(
+        "Invalid MdFile file_path (looks like text content rather than a file path): {preview:?}"
+      )));
+    }
     if dry_run {
       return Ok(());
     }
